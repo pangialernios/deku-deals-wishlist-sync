@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Wishlist Sync: Deku Deals to Steam + Nintendo
 // @namespace    wishlist-sync.local
-// @version      1.1.1
-// @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo (Belgium) wishlists, and imports old Nintendo entries into Deku Deals. Only ever adds, never removes.
+// @version      1.2.0
+// @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo wishlists, and imports old Nintendo entries into Deku Deals. For Nintendo accounts in Belgium, France, Germany, Spain and the UK. Only ever adds, never removes.
 // @author       pangialernios
 // @license      MIT
 // @homepageURL  https://github.com/pangialernios/deku-deals-wishlist-sync
@@ -13,6 +13,10 @@
 // @match        https://store.steampowered.com/about/*
 // @match        https://www.nintendo.com/fr-be/*
 // @match        https://www.nintendo.com/nl-be/*
+// @match        https://www.nintendo.com/fr-fr/*
+// @match        https://www.nintendo.com/de-de/*
+// @match        https://www.nintendo.com/es-es/*
+// @match        https://www.nintendo.com/en-gb/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
@@ -30,8 +34,8 @@
   const JOB_MAX_AGE_MS = 5 * 60 * 1000; // a store tab ignores jobs older than this
   const RECHECK_MISSING_MS = 14 * 24 * 60 * 60 * 1000; // look again for games that were not on a store
   const AUTO_INTERVAL_MS = 30 * 60 * 1000;
-  // Any plain page will do, but the homepage does not load the wishlist code.
-  const NINTENDO_HOME = 'https://www.nintendo.com/fr-be/Hardware/Gamme-Nintendo-Switch/Nintendo-Switch/Nintendo-Switch-1148779.html';
+  // Deku Deals country code -> section of nintendo.com. Each one also needs a @match line above.
+  const NINTENDO_SITES = { BE: 'fr-be', FR: 'fr-fr', DE: 'de-de', ES: 'es-es', GB: 'en-gb', UK: 'en-gb' };
   const STORES = ['steam', 'nintendo'];
   const STORE_LABEL = { steam: 'Steam', nintendo: 'Nintendo' };
 
@@ -47,6 +51,7 @@
     signin: '✗ sign in first',
     failed: '✗ failed',
     waiting: '…',
+    country: '– country not supported',
   };
 
   // ---------------------------------------------------------------- pure logic
@@ -72,6 +77,15 @@
   }
 
   /**
+   * The Nintendo page to work from in a country, or null if the country is not supported.
+   * Every country has this page, and unlike the homepage it loads the wishlist code.
+   */
+  function nintendoPage(country) {
+    const code = String(country || '').trim().toUpperCase();
+    return Object.hasOwn(NINTENDO_SITES, code) ? `https://www.nintendo.com/${NINTENDO_SITES[code]}/x-1148779.html` : null;
+  }
+
+  /**
    * links: [{ href, row }] in page order, where row is the text of the price row.
    * Prefers the Switch 2 entry over Switch, and a base game (7001…) over a bundle (7007…).
    */
@@ -86,12 +100,12 @@
         const seen = nintendo.find((n) => n.nsuid === nsuid);
         const isSwitch2 = /\bSwitch 2\b/.test(row);
         if (seen) seen.isSwitch2 = seen.isSwitch2 || isSwitch2;
-        else nintendo.push({ nsuid, href, isSwitch2, isGame: nsuid.startsWith('7001') });
+        else nintendo.push({ nsuid, isSwitch2, isGame: nsuid.startsWith('7001') });
       }
     }
     const score = (n) => (n.isGame ? 2 : 0) + (n.isSwitch2 ? 1 : 0);
     const best = nintendo.reduce((a, b) => (!a || score(b) > score(a) ? b : a), null);
-    return { steam, nintendo: best ? { nsuid: best.nsuid, href: best.href } : null };
+    return { steam, nintendo: best ? { nsuid: best.nsuid } : null };
   }
 
   /** True if the pager links to the page after this one. Other pager links only switch the view. */
@@ -117,9 +131,9 @@
     return [...games].map(([slug, title]) => ({ slug, title }));
   }
 
-  /** Which stores still need work for one game, given what was recorded earlier. */
-  function storesToDo(record, now) {
-    return STORES.filter((store) => {
+  /** Which of the given stores still need work for one game, given what was recorded earlier. */
+  function storesToDo(record, now, stores = STORES) {
+    return stores.filter((store) => {
       const r = record && record[store];
       if (!r) return true;
       if (SETTLED.has(r.outcome)) return false;
@@ -282,7 +296,7 @@
   // Exported for the Node tests; none of the browser code below runs there.
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-      parseSteamUrl, parseNintendoUrl, pickTargets, hasNextPage, collectWishlist, storesToDo, searchNames, mainIds,
+      parseSteamUrl, parseNintendoUrl, nintendoPage, pickTargets, hasNextPage, collectWishlist, storesToDo, searchNames, mainIds,
       findOnDeku, isFreshJob, runSteam, runNintendo, readNintendo,
     };
     return;
@@ -389,6 +403,12 @@
       (f) => /^\/items\/[0-9a-f-]{36}\/watch$/.test(f.getAttribute('action') || '') && f.querySelector('input[name="to"][value="true"]')
     );
     return { nsuids: [...new Set(nsuids)], action: form ? form.getAttribute('action') : null };
+  }
+
+  /** The country chosen on Deku Deals, as shown in its top bar (e.g. "BE"). */
+  function readCountry() {
+    const label = document.querySelector('[id^="navbarCountry"]');
+    return label ? label.textContent.trim() : '';
   }
 
   const loadHistory = () => GM_getValue('history', {});
@@ -500,7 +520,10 @@
   }
 
   function addSyncRow(list, game) {
-    const notes = STORES.map((s) => (game.todo.includes(s) ? STORE_LABEL[s] : OUTCOME_TEXT[game.record[s].outcome]));
+    const notes = STORES.map((s) => {
+      const prior = game.record && game.record[s];
+      return game.todo.includes(s) ? STORE_LABEL[s] : OUTCOME_TEXT[prior ? prior.outcome : 'country'];
+    });
     const { check, cells } = addRow(list, game.title, notes, { widths: '150px 150px' });
     const set = (store, outcome) => (cells[STORES.indexOf(store)].textContent = `${STORE_LABEL[store]} ${OUTCOME_TEXT[outcome]}`);
     return { check, set };
@@ -527,7 +550,6 @@
   async function copyGames(games, ui) {
     const queue = { steam: [], nintendo: [] };
     const tally = {};
-    let nintendoUrl = null;
     let count = 0;
     for (const game of games) {
       ui.status.textContent = `Finding store pages… ${++count} of ${games.length}`;
@@ -551,14 +573,13 @@
           continue;
         }
         game.row.set(store, 'waiting');
-        if (store === 'nintendo' && !nintendoUrl) nintendoUrl = target.href;
         queue[store].push({ slug: game.slug, title: game.title, appid: target.appid, nsuid: target.nsuid });
       }
       await sleep(600);
     }
 
     const bySlug = new Map(games.map((g) => [g.slug, g]));
-    const urls = { steam: 'https://store.steampowered.com/about/', nintendo: nintendoUrl };
+    const urls = { steam: 'https://store.steampowered.com/about/', nintendo: nintendoPage(readCountry()) };
     for (const store of STORES) {
       if (!queue[store].length) continue;
       ui.status.textContent = `Adding to ${STORE_LABEL[store]}…`;
@@ -586,8 +607,9 @@
       const games = await collectWishlist(loadWishlistPage);
       const history = loadHistory();
       const now = Date.now();
+      const stores = nintendoPage(readCountry()) ? STORES : ['steam'];
       const pending = games
-        .map((g) => ({ ...g, record: history[g.slug], todo: storesToDo(history[g.slug], now) }))
+        .map((g) => ({ ...g, record: history[g.slug], todo: storesToDo(history[g.slug], now, stores) }))
         .filter((g) => g.todo.length);
       if (auto && !pending.length) return;
       ui = ui || showPanel();
@@ -620,12 +642,17 @@
     busy = true;
     const ui = showPanel();
     try {
+      const nintendoUrl = nintendoPage(readCountry());
+      if (!nintendoUrl) {
+        ui.status.textContent = 'Import works for Belgium, France, Germany, Spain and the UK. Check the country at the top of Deku Deals.';
+        return;
+      }
       ui.status.textContent = 'Reading your Nintendo wishlist…';
-      const read = await openJob('nintendo', NINTENDO_HOME, { kind: 'read', items: [] });
+      const read = await openJob('nintendo', nintendoUrl, { kind: 'read', items: [] });
       if (!read || read.outcome !== 'ok') {
         ui.status.textContent =
           read && read.outcome === 'signin'
-            ? 'Sign in at nintendo.com/fr-be in this browser, then try again'
+            ? 'Sign in at nintendo.com in this browser, then try again'
             : 'Could not read your Nintendo wishlist. Try again in a moment.';
         return;
       }
