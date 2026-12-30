@@ -9,7 +9,7 @@ It also works backwards: games you wishlisted on the eShop years ago can be impo
 **[Install Wishlist Sync](https://raw.githubusercontent.com/pangialernios/deku-deals-wishlist-sync/main/wishlist-sync.user.js)** (needs [Tampermonkey](https://www.tampermonkey.net))
 
 > [!IMPORTANT]
-> The Nintendo side works with **Belgian** accounts only for now. See [Other countries](#other-countries).
+> The Nintendo side works for **Belgium, France, Germany, the Netherlands, Spain and the UK**. See [Which countries work?](#which-countries-work)
 
 ## See it in action
 
@@ -17,7 +17,7 @@ It also works backwards: games you wishlisted on the eShop years ago can be impo
 
 ![The Sync wishlist panel on a Deku Deals wishlist, listing 53 games to copy to Steam and Nintendo](docs/sync-wishlist.png)
 
-**Import from Nintendo** finds your eShop wishlist on Deku Deals. Games are matched by Nintendo's own product ID, so a French title still finds the right page. If only the title matches, the game stays unticked for you to check.
+**Import from Nintendo** finds your eShop wishlist on Deku Deals. Games are matched by Nintendo's own product ID, so a French or German title still finds the right page. If only the title matches, the game stays unticked for you to check.
 
 <img src="docs/import-from-nintendo.png" width="592" alt="The Import from Nintendo panel, with matched games ticked and an uncertain match left unticked">
 
@@ -37,7 +37,7 @@ It also works backwards: games you wishlisted on the eShop years ago can be impo
 
 1. Add [Tampermonkey](https://www.tampermonkey.net) to your browser. In Chrome, open the extension's details page and turn on **Allow User Scripts**.
 2. Open the [install link](https://raw.githubusercontent.com/pangialernios/deku-deals-wishlist-sync/main/wishlist-sync.user.js) and confirm.
-3. Sign in to Deku Deals, [Steam](https://store.steampowered.com) and [Nintendo](https://www.nintendo.com/fr-be/) in the same browser.
+3. Sign in to Deku Deals, [Steam](https://store.steampowered.com) and [Nintendo](https://www.nintendo.com) in the same browser. Set Deku Deals to the same country as your Nintendo account.
 4. Open your [Deku Deals wishlist](https://www.dekudeals.com/wishlist). The two buttons are at the bottom right.
 
 Try it with one game first: **Untick all**, tick one, copy it.
@@ -63,12 +63,15 @@ Yes. Click the Tampermonkey icon on a Deku Deals page and switch on **Automatic 
 | ✓ you own it | Already in your Steam library |
 | – not on this store | Deku Deals has no link to that store. Checked again after two weeks |
 | ! package, add by hand | Steam sells it as a package, which can't be wishlisted |
+| – country not supported | Nintendo sync doesn't cover your Deku Deals country yet |
 | ✗ sign in first | Sign in to that store, then sync again |
 | ✗ failed | Not recorded, so the next sync tries again |
 
-### Other countries
+### Which countries work?
 
-The script runs on Nintendo's Belgian pages (`fr-be` and `nl-be`). Other European countries may only need different `@match` lines and a different `NINTENDO_HOME` address near the top of the script, but that is untested. If you get another country working, please [open an issue](https://github.com/pangialernios/deku-deals-wishlist-sync/issues) or a pull request.
+Belgium, France, Germany, the Netherlands, Spain and the UK. The script follows the country at the top of Deku Deals. It has been used with a Belgian account; the other five are new, so please [report anything odd](https://github.com/pangialernios/deku-deals-wishlist-sync/issues).
+
+Elsewhere, copying to Steam still works and the Nintendo part is switched off. To try another European country, add its `@match` line and an entry in `NINTENDO_SITES` near the top of the script.
 
 ### Which browsers work?
 

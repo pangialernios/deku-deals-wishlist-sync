@@ -1,6 +1,7 @@
 // Run with: node --test
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const ws = require('./wishlist-sync.user.js');
 
 const nin = (nsuid) => `https://www.nintendo.com/fr-be/Games/x-1.html?nsuid=${nsuid}`;
@@ -31,6 +32,30 @@ test('uses a bundle when that is all there is; Steam packages are flagged', () =
   ]);
   assert.equal(t.nintendo.nsuid, '70070000000031');
   assert.deepEqual(t.steam, { package: true });
+});
+
+test('the same Nintendo id is found on every supported country site', () => {
+  for (const site of ['fr-be', 'fr-fr', 'de-de', 'nl-nl', 'es-es', 'en-gb']) {
+    const t = ws.pickTargets([{ href: `https://www.nintendo.com/${site}/Games/x-1.html?nsuid=70010000000011`, row: 'Switch Digital' }]);
+    assert.equal(t.nintendo.nsuid, '70010000000011', site);
+  }
+});
+
+test('each country opens its own Nintendo page, and the script is allowed to run there', () => {
+  const header = fs.readFileSync(require.resolve('./wishlist-sync.user.js'), 'utf8').split('==/UserScript==')[0];
+  const sites = { BE: 'fr-be', FR: 'fr-fr', DE: 'de-de', NL: 'nl-nl', ES: 'es-es', GB: 'en-gb', UK: 'en-gb' };
+  for (const [code, site] of Object.entries(sites)) {
+    assert.ok(ws.nintendoPage(code).startsWith(`https://www.nintendo.com/${site}/`), code);
+    assert.ok(header.includes(`https://www.nintendo.com/${site}/*`), `no @match for ${site}`);
+  }
+  // What Deku Deals' top bar really contains: an icon character, then the letters.
+  for (const code of Object.keys(sites)) assert.equal(ws.nintendoPage(`\n\uf7a2\n${code}\n`), ws.nintendoPage(code), code);
+  for (const other of ['US', 'IT', '', undefined, 'constructor']) assert.equal(ws.nintendoPage(other), null);
+});
+
+test('without a supported country, only Steam is synced', () => {
+  assert.deepEqual(ws.storesToDo(undefined, 0, ['steam']), ['steam']);
+  assert.deepEqual(ws.storesToDo({ steam: { outcome: 'added', at: 0 } }, 0, ['steam']), []);
 });
 
 test('ignores look-alike and unrelated links', () => {
