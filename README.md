@@ -29,7 +29,7 @@ It also works backwards: games you wishlisted on the eShop years ago can be impo
 
 - **It only adds.** Nothing is ever removed from any wishlist.
 - **It asks first.** You see the full list and choose what gets copied.
-- **It skips what you have.** Games you already wishlisted, or own on Steam, are left alone.
+- **It skips what you have.** Games you already wishlisted in any edition, or own on Steam, are left alone.
 - **It prefers the right edition.** Switch 2 comes before Switch, and the base game before a bundle.
 - **It stays in your browser.** There is no server and no tracking. The script uses the sites you are already signed in to and never sees your passwords.
 
@@ -59,7 +59,7 @@ Yes. Click the Tampermonkey icon on a Deku Deals page and switch on **Automatic 
 | Result | Meaning |
 | --- | --- |
 | ✓ added | Now on that store's wishlist |
-| ✓ already there | It was on the wishlist before |
+| ✓ already there | It was on the wishlist before, in this or another edition |
 | ✓ you own it | Already in your Steam library |
 | – not on this store | Deku Deals has no link to that store. Checked again after two weeks |
 | ! package, add by hand | Steam sells it as a package, which can't be wishlisted |

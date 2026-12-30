@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wishlist Sync: Deku Deals to Steam + Nintendo
 // @namespace    wishlist-sync.local
-// @version      1.2.2
+// @version      1.2.3
 // @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo wishlists, and imports old Nintendo entries into Deku Deals. For Nintendo accounts in Belgium, France, Germany, the Netherlands, Spain and the UK. Only ever adds, never removes.
 // @author       pangialernios
 // @license      MIT
@@ -108,7 +108,9 @@
     }
     const score = (n) => (n.isGame ? 2 : 0) + (n.isSwitch2 ? 1 : 0);
     const best = nintendo.reduce((a, b) => (!a || score(b) > score(a) ? b : a), null);
-    return { steam, nintendo: best ? { nsuid: best.nsuid } : null };
+    // Every edition of the game, so one that is already wishlisted is recognised. 7005… are add-ons.
+    const editions = nintendo.map((n) => n.nsuid).filter((id) => !id.startsWith('7005'));
+    return { steam, nintendo: best ? { nsuid: best.nsuid, editions } : null };
   }
 
   /** True if the pager links to the page after this one. Other pager links only switch the view. */
@@ -244,11 +246,21 @@
 
   // ---------------------------------------------------------------- Nintendo tab
 
+  /** The site's own wishlist reader. On failure it gives back an Error rather than throwing, so try a few times. */
+  async function loadNintendoWishlist(page, idsOnly, retryMs = 2000) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const list = await page.nindo.na.User.prototype.getUserWishlist(idsOnly);
+      if (Array.isArray(list)) return list;
+      await sleep(retryMs);
+    }
+    return null;
+  }
+
   /**
    * Uses the site's own add function. The visible wishlist button is a toggle that would
    * REMOVE a game that is already listed, so it is deliberately never clicked.
    */
-  async function runNintendo(items, { page, report, pause = 1200, readyMs = 20000 }) {
+  async function runNintendo(items, { page, report, pause = 1200, readyMs = 20000, retryMs }) {
     const getters = () => page.nindo && page.nindo.store && page.nindo.store.getters;
     const canAdd = () => page.nindo && page.nindo.na && page.nindo.na.wishlist;
     const loggedIn = await waitFor(() => canAdd() && getters() && getters().isUserLoggedIn, readyMs);
@@ -258,7 +270,17 @@
       items.forEach((i) => report(i.slug, outcome));
       return;
     }
+    const list = await loadNintendoWishlist(page, true, retryMs);
+    if (!list) {
+      items.forEach((i) => report(i.slug, 'failed'));
+      return;
+    }
+    const wished = new Set(list.map(String));
     for (const item of items) {
+      if (item.editions.some((id) => wished.has(id))) {
+        report(item.slug, 'already');
+        continue;
+      }
       let outcome;
       try {
         await page.nindo.na.wishlist.add(0, item.nsuid, 'wishlist');
@@ -274,26 +296,21 @@
   }
 
   /** Reads the wishlist through the site's own function, so no login token is ever handled here. */
-  async function readNintendo({ page, readyMs = 20000, retryMs = 2000 }) {
+  async function readNintendo({ page, readyMs = 20000, retryMs }) {
     const getters = () => page.nindo && page.nindo.store && page.nindo.store.getters;
     const user = () => page.nindo && page.nindo.na && page.nindo.na.User && page.nindo.na.User.prototype;
     const loggedIn = await waitFor(() => user() && getters() && getters().isUserLoggedIn, readyMs);
     if (!loggedIn) return { outcome: user() && getters() ? 'signin' : 'failed' };
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const list = await user().getUserWishlist(false); // gives back an Error, rather than throwing, on failure
-      if (Array.isArray(list)) {
-        const items = list.map((i) => ({
-          title: String(i.title || ''),
-          master: String(i.title_master_s || ''),
-          nsuids: [...(i.nsuid_txt || [])].map(String),
-        }));
-        const covered = new Set(items.flatMap((i) => i.nsuids));
-        const unread = [...(getters().getUserWishlistNsuids || [])].filter((id) => !covered.has(String(id))).length;
-        return { outcome: 'ok', items, unread };
-      }
-      await sleep(retryMs);
-    }
-    return { outcome: 'failed' };
+    const list = await loadNintendoWishlist(page, false, retryMs);
+    if (!list) return { outcome: 'failed' };
+    const items = list.map((i) => ({
+      title: String(i.title || ''),
+      master: String(i.title_master_s || ''),
+      nsuids: [...(i.nsuid_txt || [])].map(String),
+    }));
+    const covered = new Set(items.flatMap((i) => i.nsuids));
+    const unread = [...(getters().getUserWishlistNsuids || [])].filter((id) => !covered.has(String(id))).length;
+    return { outcome: 'ok', items, unread };
   }
 
   // Exported for the Node tests; none of the browser code below runs there.
@@ -576,7 +593,7 @@
           continue;
         }
         game.row.set(store, 'waiting');
-        queue[store].push({ slug: game.slug, title: game.title, appid: target.appid, nsuid: target.nsuid });
+        queue[store].push({ slug: game.slug, title: game.title, appid: target.appid, nsuid: target.nsuid, editions: target.editions });
       }
       await sleep(600);
     }
