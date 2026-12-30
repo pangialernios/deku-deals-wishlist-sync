@@ -1,0 +1,93 @@
+![Wishlist Sync: add a game once, copy it to every wishlist](docs/banner.png)
+
+# Wishlist Sync: Deku Deals to Steam and Nintendo eShop
+
+You spot a game you want. Do you add it on Steam, on the Nintendo eShop, or on [Deku Deals](https://www.dekudeals.com), where you follow the prices? With this userscript you add it to Deku Deals, from your phone or your PC, and copy it to the other two with one click.
+
+It also works backwards: games you wishlisted on the eShop years ago can be imported into Deku Deals, so you get price alerts for those too.
+
+**[Install Wishlist Sync](https://raw.githubusercontent.com/pangialernios/deku-deals-wishlist-sync/main/wishlist-sync.user.js)** (needs [Tampermonkey](https://www.tampermonkey.net))
+
+> [!IMPORTANT]
+> The Nintendo side works with **Belgian** accounts only for now. See [Other countries](#other-countries).
+
+## See it in action
+
+**Sync wishlist** lists every Deku Deals game that isn't on Steam or Nintendo yet. Untick what you don't want, then copy the rest.
+
+![The Sync wishlist panel on a Deku Deals wishlist, listing 53 games to copy to Steam and Nintendo](docs/sync-wishlist.png)
+
+**Import from Nintendo** finds your eShop wishlist on Deku Deals. Games are matched by Nintendo's own product ID, so a French title still finds the right page. If only the title matches, the game stays unticked for you to check.
+
+<img src="docs/import-from-nintendo.png" width="592" alt="The Import from Nintendo panel, with matched games ticked and an uncertain match left unticked">
+
+<sub>The first picture is a real wishlist. The second uses example data to show every kind of result.</sub>
+
+## How it works
+
+![Diagram: you add games to Deku Deals from a phone or PC. Sync wishlist copies them to Steam and Nintendo. Import from Nintendo and Deku Deals' own Steam linking bring older games back.](docs/how-it-works.png)
+
+- **It only adds.** Nothing is ever removed from any wishlist.
+- **It asks first.** You see the full list and choose what gets copied.
+- **It skips what you have.** Games you already wishlisted, or own on Steam, are left alone.
+- **It prefers the right edition.** Switch 2 comes before Switch, and the base game before a bundle.
+- **It stays in your browser.** There is no server and no tracking. The script uses the sites you are already signed in to and never sees your passwords.
+
+## Install
+
+1. Add [Tampermonkey](https://www.tampermonkey.net) to your browser. In Chrome, open the extension's details page and turn on **Allow User Scripts**.
+2. Open the [install link](https://raw.githubusercontent.com/pangialernios/deku-deals-wishlist-sync/main/wishlist-sync.user.js) and confirm.
+3. Sign in to Deku Deals, [Steam](https://store.steampowered.com) and [Nintendo](https://www.nintendo.com/fr-be/) in the same browser.
+4. Open your [Deku Deals wishlist](https://www.dekudeals.com/wishlist). The two buttons are at the bottom right.
+
+Try it with one game first: **Untick all**, tick one, copy it.
+
+Your phone needs nothing installed. Add games on Deku Deals there, and sync when you are next at your PC.
+
+## Questions
+
+### Can I sync my Steam wishlist to Deku Deals?
+
+Yes, and you don't need this script for it. Deku Deals has **Steam account linking** on its [account page](https://www.dekudeals.com/account).
+
+### Can it sync by itself?
+
+Yes. Click the Tampermonkey icon on a Deku Deals page and switch on **Automatic sync**. New games are then copied when you visit Deku Deals, at most every 30 minutes and without asking. It is off by default.
+
+### What do the results mean?
+
+| Result | Meaning |
+| --- | --- |
+| ✓ added | Now on that store's wishlist |
+| ✓ already there | It was on the wishlist before |
+| ✓ you own it | Already in your Steam library |
+| – not on this store | Deku Deals has no link to that store. Checked again after two weeks |
+| ! package, add by hand | Steam sells it as a package, which can't be wishlisted |
+| ✗ sign in first | Sign in to that store, then sync again |
+| ✗ failed | Not recorded, so the next sync tries again |
+
+### Other countries
+
+The script runs on Nintendo's Belgian pages (`fr-be` and `nl-be`). Other European countries may only need different `@match` lines and a different `NINTENDO_HOME` address near the top of the script, but that is untested. If you get another country working, please [open an issue](https://github.com/pangialernios/deku-deals-wishlist-sync/issues) or a pull request.
+
+### Which browsers work?
+
+It has been used in Chrome on Windows. Other browsers with Tampermonkey may work but are untested.
+
+## Under the hood
+
+To add games, the script opens a background tab on each store and uses the same functions the site's own buttons use. On Steam that includes the session ID from the page's cookie, which is only sent back to Steam. Results are kept in Tampermonkey's storage on your PC. Requests are spaced out to go easy on the sites.
+
+Everything is in one file, [`wishlist-sync.user.js`](wishlist-sync.user.js), with no dependencies. Run the tests with Node:
+
+```sh
+node --test
+```
+
+If a site changes its pages, something may stop working. Please [report it](https://github.com/pangialernios/deku-deals-wishlist-sync/issues).
+
+## Disclaimer
+
+This is an unofficial fan project, not affiliated with or endorsed by Deku Deals, Valve or Nintendo. Names, trademarks and cover art belong to their owners. Use it at your own risk.
+
+[MIT licence](LICENSE)
