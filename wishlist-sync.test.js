@@ -105,10 +105,11 @@ test('Steam: signed out sends nothing', async () => {
   assert.deepEqual(out, { a: 'signin' });
 });
 
-const nintendoPage = (loggedIn, calls) => ({
+const nintendoPage = (loggedIn, calls, wished = []) => ({
   nindo: {
     store: { getters: { isUserLoggedIn: loggedIn } },
     na: {
+      User: { prototype: { getUserWishlist: async (idsOnly) => (idsOnly ? wished : assert.fail('only ids are needed')) } },
       wishlist: {
         add: async (_z, nsuid) => {
           calls.push(nsuid);
@@ -124,10 +125,31 @@ const nintendoPage = (loggedIn, calls) => ({
 test('Nintendo: adds, treats 1503 as already listed, never deletes', async () => {
   const calls = [];
   const out = {};
-  const items = ['new', 'dup', 'bad'].map((n) => ({ slug: n, nsuid: n }));
+  const items = ['new', 'dup', 'bad'].map((n) => ({ slug: n, nsuid: n, editions: [n] }));
   await ws.runNintendo(items, { page: nintendoPage(true, calls), report: (s, o) => (out[s] = o), pause: 0 });
   assert.deepEqual(out, { new: 'added', dup: 'already', bad: 'failed' });
   assert.deepEqual(calls, ['new', 'dup', 'bad']);
+});
+
+test('Nintendo: a game wishlisted in another edition is not added a second time', async () => {
+  const { nintendo } = ws.pickTargets([
+    { href: nin('70010000000012'), row: 'Switch 2 Digital' },
+    { href: nin('70010000000011'), row: 'Switch Digital' },
+    { href: nin('70050000000051'), row: 'Switch 2 Digital' },
+  ]);
+  assert.deepEqual(nintendo, { nsuid: '70010000000012', editions: ['70010000000012', '70010000000011'] });
+
+  const run = async (wished) => {
+    const calls = [];
+    const out = {};
+    await ws.runNintendo([{ slug: 'g', ...nintendo }], { page: nintendoPage(true, calls, wished), report: (s, o) => (out[s] = o), pause: 0, retryMs: 0 });
+    return [out.g, calls];
+  };
+  assert.deepEqual(await run(['70010000000011']), ['already', []]);
+  assert.deepEqual(await run([70010000000012]), ['already', []]);
+  assert.deepEqual(await run(['70050000000051']), ['added', ['70010000000012']]); // only the upgrade pack is listed
+  assert.deepEqual(await run([]), ['added', ['70010000000012']]);
+  assert.deepEqual(await run(new Error('token')), ['failed', []]); // list unreadable: add nothing blindly
 });
 
 test('Nintendo: signed out and changed page are told apart, nothing is sent', async () => {
