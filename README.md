@@ -1,4 +1,4 @@
-![Wishlist Sync: add a game once, copy it to every wishlist](docs/banner.png)
+![Wishlist Sync: add a game once, copy it to every wishlist. Three piles of game cases for Deku Deals, Steam and Nintendo, with the same new game landing on each.](docs/banner.png)
 
 # Wishlist Sync: Deku Deals to Steam and Nintendo eShop
 
@@ -25,7 +25,7 @@ It also works backwards: games you wishlisted on the eShop years ago can be impo
 
 ## How it works
 
-![Diagram: you add games to Deku Deals from a phone or PC. Sync wishlist copies them to Steam and Nintendo. Import from Nintendo and Deku Deals' own Steam linking bring older games back.](docs/how-it-works.png)
+![Three situations. You find a new game: add it on Deku Deals and press Sync wishlist to copy it to Steam and Nintendo. You have an eShop wishlist: press Import from Nintendo to bring those games to Deku Deals. You have a Steam wishlist: link Steam on your Deku Deals account page, no script needed.](docs/how-it-works.png)
 
 - **It only adds.** Nothing is ever removed from any wishlist.
 - **It asks first.** You see the full list and choose what gets copied.
