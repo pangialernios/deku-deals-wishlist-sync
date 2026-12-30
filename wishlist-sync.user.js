@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wishlist Sync: Deku Deals to Steam + Nintendo
 // @namespace    wishlist-sync.local
-// @version      1.2.1
+// @version      1.2.2
 // @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo wishlists, and imports old Nintendo entries into Deku Deals. For Nintendo accounts in Belgium, France, Germany, the Netherlands, Spain and the UK. Only ever adds, never removes.
 // @author       pangialernios
 // @license      MIT
@@ -82,7 +82,9 @@
    * Every country has this page, and unlike the homepage it loads the wishlist code.
    */
   function nintendoPage(country) {
-    const code = String(country || '').trim().toUpperCase();
+    // The label on Deku Deals starts with an icon character, so take the two letters at the end.
+    const match = /(?:^|[^A-Za-z])([A-Za-z]{2})\s*$/.exec(country || '');
+    const code = match ? match[1].toUpperCase() : '';
     return Object.hasOwn(NINTENDO_SITES, code) ? `https://www.nintendo.com/${NINTENDO_SITES[code]}/x-1148779.html` : null;
   }
 

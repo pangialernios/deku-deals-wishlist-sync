@@ -48,7 +48,8 @@ test('each country opens its own Nintendo page, and the script is allowed to run
     assert.ok(ws.nintendoPage(code).startsWith(`https://www.nintendo.com/${site}/`), code);
     assert.ok(header.includes(`https://www.nintendo.com/${site}/*`), `no @match for ${site}`);
   }
-  assert.equal(ws.nintendoPage('\n be '), ws.nintendoPage('BE'));
+  // What Deku Deals' top bar really contains: an icon character, then the letters.
+  for (const code of Object.keys(sites)) assert.equal(ws.nintendoPage(`\n\uf7a2\n${code}\n`), ws.nintendoPage(code), code);
   for (const other of ['US', 'IT', '', undefined, 'constructor']) assert.equal(ws.nintendoPage(other), null);
 });
 
