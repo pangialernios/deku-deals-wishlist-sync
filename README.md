@@ -9,7 +9,7 @@ It also works backwards: games you wishlisted on the eShop years ago can be impo
 **[Install Wishlist Sync](https://raw.githubusercontent.com/pangialernios/deku-deals-wishlist-sync/main/wishlist-sync.user.js)** (needs [Tampermonkey](https://www.tampermonkey.net))
 
 > [!IMPORTANT]
-> The Nintendo side works for **Belgium, France, Germany, Spain and the UK**. See [Which countries work?](#which-countries-work)
+> The Nintendo side works for **Belgium, France, Germany, the Netherlands, Spain and the UK**. See [Which countries work?](#which-countries-work)
 
 ## See it in action
 
@@ -69,7 +69,7 @@ Yes. Click the Tampermonkey icon on a Deku Deals page and switch on **Automatic 
 
 ### Which countries work?
 
-Belgium, France, Germany, Spain and the UK. The script follows the country at the top of Deku Deals. It has been used with a Belgian account; the other four are new, so please [report anything odd](https://github.com/pangialernios/deku-deals-wishlist-sync/issues).
+Belgium, France, Germany, the Netherlands, Spain and the UK. The script follows the country at the top of Deku Deals. It has been used with a Belgian account; the other five are new, so please [report anything odd](https://github.com/pangialernios/deku-deals-wishlist-sync/issues).
 
 Elsewhere, copying to Steam still works and the Nintendo part is switched off. To try another European country, add its `@match` line and an entry in `NINTENDO_SITES` near the top of the script.
 

@@ -35,7 +35,7 @@ test('uses a bundle when that is all there is; Steam packages are flagged', () =
 });
 
 test('the same Nintendo id is found on every supported country site', () => {
-  for (const site of ['fr-be', 'fr-fr', 'de-de', 'es-es', 'en-gb']) {
+  for (const site of ['fr-be', 'fr-fr', 'de-de', 'nl-nl', 'es-es', 'en-gb']) {
     const t = ws.pickTargets([{ href: `https://www.nintendo.com/${site}/Games/x-1.html?nsuid=70010000000011`, row: 'Switch Digital' }]);
     assert.equal(t.nintendo.nsuid, '70010000000011', site);
   }
@@ -43,13 +43,13 @@ test('the same Nintendo id is found on every supported country site', () => {
 
 test('each country opens its own Nintendo page, and the script is allowed to run there', () => {
   const header = fs.readFileSync(require.resolve('./wishlist-sync.user.js'), 'utf8').split('==/UserScript==')[0];
-  const sites = { BE: 'fr-be', FR: 'fr-fr', DE: 'de-de', ES: 'es-es', GB: 'en-gb', UK: 'en-gb' };
+  const sites = { BE: 'fr-be', FR: 'fr-fr', DE: 'de-de', NL: 'nl-nl', ES: 'es-es', GB: 'en-gb', UK: 'en-gb' };
   for (const [code, site] of Object.entries(sites)) {
     assert.ok(ws.nintendoPage(code).startsWith(`https://www.nintendo.com/${site}/`), code);
     assert.ok(header.includes(`https://www.nintendo.com/${site}/*`), `no @match for ${site}`);
   }
   assert.equal(ws.nintendoPage('\n be '), ws.nintendoPage('BE'));
-  for (const other of ['US', 'NL', '', undefined, 'constructor']) assert.equal(ws.nintendoPage(other), null);
+  for (const other of ['US', 'IT', '', undefined, 'constructor']) assert.equal(ws.nintendoPage(other), null);
 });
 
 test('without a supported country, only Steam is synced', () => {

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Wishlist Sync: Deku Deals to Steam + Nintendo
 // @namespace    wishlist-sync.local
-// @version      1.2.0
-// @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo wishlists, and imports old Nintendo entries into Deku Deals. For Nintendo accounts in Belgium, France, Germany, Spain and the UK. Only ever adds, never removes.
+// @version      1.2.1
+// @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo wishlists, and imports old Nintendo entries into Deku Deals. For Nintendo accounts in Belgium, France, Germany, the Netherlands, Spain and the UK. Only ever adds, never removes.
 // @author       pangialernios
 // @license      MIT
 // @homepageURL  https://github.com/pangialernios/deku-deals-wishlist-sync
@@ -13,6 +13,7 @@
 // @match        https://store.steampowered.com/about/*
 // @match        https://www.nintendo.com/fr-be/*
 // @match        https://www.nintendo.com/nl-be/*
+// @match        https://www.nintendo.com/nl-nl/*
 // @match        https://www.nintendo.com/fr-fr/*
 // @match        https://www.nintendo.com/de-de/*
 // @match        https://www.nintendo.com/es-es/*
@@ -35,7 +36,7 @@
   const RECHECK_MISSING_MS = 14 * 24 * 60 * 60 * 1000; // look again for games that were not on a store
   const AUTO_INTERVAL_MS = 30 * 60 * 1000;
   // Deku Deals country code -> section of nintendo.com. Each one also needs a @match line above.
-  const NINTENDO_SITES = { BE: 'fr-be', FR: 'fr-fr', DE: 'de-de', ES: 'es-es', GB: 'en-gb', UK: 'en-gb' };
+  const NINTENDO_SITES = { BE: 'fr-be', FR: 'fr-fr', DE: 'de-de', NL: 'nl-nl', ES: 'es-es', GB: 'en-gb', UK: 'en-gb' };
   const STORES = ['steam', 'nintendo'];
   const STORE_LABEL = { steam: 'Steam', nintendo: 'Nintendo' };
 
@@ -644,7 +645,7 @@
     try {
       const nintendoUrl = nintendoPage(readCountry());
       if (!nintendoUrl) {
-        ui.status.textContent = 'Import works for Belgium, France, Germany, Spain and the UK. Check the country at the top of Deku Deals.';
+        ui.status.textContent = 'Import works for Belgium, France, Germany, the Netherlands, Spain and the UK. Check the country at the top of Deku Deals.';
         return;
       }
       ui.status.textContent = 'Reading your Nintendo wishlist…';
