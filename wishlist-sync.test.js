@@ -105,18 +105,19 @@ test('Steam: signed out sends nothing', async () => {
   assert.deepEqual(out, { a: 'signin' });
 });
 
-const nintendoPage = (loggedIn, calls, wished = []) => ({
+// entries: what the full list says per wishlist entry, by default just the wishlisted id itself.
+const nintendoPage = (loggedIn, calls, wished = [], entries) => ({
   nindo: {
     store: { getters: { isUserLoggedIn: loggedIn } },
     na: {
-      User: { prototype: { getUserWishlist: async (idsOnly) => (idsOnly ? wished : assert.fail('only ids are needed')) } },
+      User: { prototype: { getUserWishlist: async (idsOnly) => (idsOnly ? wished : entries || wished.map((id) => ({ nsuid_txt: [id] }))) } },
       wishlist: {
         add: async (_z, nsuid) => {
           calls.push(nsuid);
           if (nsuid === 'dup') throw { detail: { error: { code: 1503 } } };
           if (nsuid === 'bad') throw new Error('Promise Timed Out');
         },
-        delete: () => assert.fail('must never remove anything'),
+        delete: () => assert.fail('adding must never remove anything'),
       },
     },
   },
@@ -255,4 +256,154 @@ test('import: an upgrade pack listed with a game never stands in for the game', 
 test('import: trademark signs do not glue words together', () => {
   assert.deepEqual(ws.searchNames({ title: 'SKY RACER™7: OPEN AIR', master: '' }), ['SKY RACER 7: OPEN AIR']);
   assert.deepEqual(ws.searchNames({ title: 'Night Ferry – Nintendo Switch™ 2 Edition', master: '' }), ['Night Ferry – Nintendo Switch 2 Edition', 'Night Ferry']);
+});
+
+// ---- games bought or removed in a store
+
+const HOUR = 3600000;
+const NOW = 1000 * HOUR;
+const on = (outcome = 'already', at = 0) => ({ outcome, at });
+const lists = (steam, nintendo) => ({ steam: steam && new Set(steam), nintendo: nintendo && new Set(nintendo) });
+const ids = (steam, nintendo) => ({ steam, nintendo });
+const goneOf = async (games, opts) => {
+  const { gone, unsure } = await ws.findGone(games, { now: NOW, pause: 0, loadIds: () => assert.fail('no page needed'), ...opts });
+  return [gone.map((g) => [g.slug, g.from]), [...unsure]];
+};
+
+test('gone: a game that left one store is found, one that is still listed needs no page', async () => {
+  const games = [
+    { slug: 'bought', record: { steam: on(), nintendo: on('added'), ids: ids(['1'], ['n1']) } },
+    { slug: 'kept', record: { steam: on(), nintendo: on(), ids: ids(['2'], ['n2', 'n2b']) } },
+  ];
+  const loaded = [];
+  const loadIds = async (slug) => (loaded.push(slug), ids(['1'], ['n1']));
+  assert.deepEqual(await goneOf(games, { lists: lists(['1', '2'], ['n2b']), loadIds }), [[['bought', ['nintendo']]], []]);
+  assert.deepEqual(loaded, ['bought']);
+});
+
+test('gone: only counts for games that were on the store wishlist before', async () => {
+  const none = lists([], []);
+  for (const outcome of ['owned', 'missing', 'failed', 'signin', 'package', 'gone']) {
+    assert.deepEqual(await goneOf([{ slug: 'g', record: { steam: on(outcome), ids: ids(['1'], []) } }], { lists: none }), [[], []], outcome);
+  }
+  assert.deepEqual(await goneOf([{ slug: 'new' }], { lists: none }), [[], []]);
+  assert.deepEqual(await goneOf([{ slug: 'g', record: { steam: on('added', NOW - 60000), ids: ids(['1'], []) } }], { lists: none }), [[], []], 'just copied');
+});
+
+test('gone: an unreadable store or page never makes a game look bought', async () => {
+  const game = { slug: 'g', record: { steam: on(), nintendo: on(), ids: ids(['1'], ['n1']) } };
+  assert.deepEqual(await goneOf([game], { lists: lists(['1'], null) }), [[], []]);
+  assert.deepEqual(await goneOf([game], { lists: lists(null, null) }), [[], []]);
+  const err = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual(await goneOf([game], { lists: lists(['1'], []), loadIds: async () => { throw new Error('500'); } }), [[], ['g']]);
+    await assert.rejects(goneOf([game], { lists: lists(['1'], []), loadIds: async () => { throw Object.assign(new Error('slow down'), { stop: true }); } }), /slow down/);
+  } finally {
+    console.error = err;
+  }
+});
+
+test('gone: a replaced product id, or records from before 1.3 without ids, are looked up first', async () => {
+  const loadIds = async () => ids(['1'], ['new']);
+  const replaced = { slug: 'g', record: { nintendo: on(), ids: ids([], ['old']) } };
+  assert.deepEqual(await goneOf([replaced], { lists: lists([], ['new']), loadIds }), [[], []]);
+  assert.deepEqual(await goneOf([replaced], { lists: lists([], ['old']) }), [[], []]);
+  assert.deepEqual(await goneOf([{ slug: 'g', record: { nintendo: on() } }], { lists: lists([], ['new']), loadIds }), [[], []]);
+  assert.deepEqual(await goneOf([{ slug: 'g', record: { nintendo: on() } }], { lists: lists([], []), loadIds }), [[['g', ['nintendo']]], []]);
+  // Deku Deals no longer links to the store: that says nothing about the wishlist.
+  assert.deepEqual(await goneOf([{ slug: 'g', record: { nintendo: on() } }], { lists: lists([], []), loadIds: async () => ids([], []) }), [[], ['g']]);
+});
+
+test('gone: it only has to leave a store that really has it', () => {
+  const game = { from: ['nintendo'], ids: ids(['1'], ['n1']), record: { steam: on(), nintendo: on() } };
+  assert.deepEqual(ws.storesToLeave(game, lists(['1'], [])), ['steam']);
+  assert.deepEqual(ws.storesToLeave(game, lists(['9'], [])), []);
+  assert.deepEqual(ws.storesToLeave(game, lists(null, [])), ['steam'], 'unreadable, but recorded as listed');
+  assert.deepEqual(ws.storesToLeave({ ...game, record: { steam: on('signin') } }, lists(null, [])), [], 'never got there');
+  assert.deepEqual(ws.storesToLeave({ ...game, from: ['steam'] }, lists([], ['n1']), ['steam']), [], 'country without Nintendo');
+});
+
+test('gone: most of a wishlist vanishing at once is suspicious, a few games are not', () => {
+  const games = Array.from({ length: 10 }, (_, i) => ({ slug: `g${i}`, record: { steam: on(), nintendo: on() } }));
+  const gone = (n) => games.slice(0, n).map((g) => ({ ...g, from: ['nintendo'] }));
+  assert.deepEqual(ws.suspectStores(games, gone(10), NOW), ['nintendo']);
+  assert.deepEqual(ws.suspectStores(games, gone(5), NOW), []);
+  assert.deepEqual(ws.suspectStores(games.slice(0, 3), gone(3), NOW), []);
+});
+
+test('gone: "gone" is final, and a game that left Deku Deals is forgotten', () => {
+  assert.deepEqual(ws.storesToDo({ steam: on('added'), nintendo: on('gone') }, NOW), []);
+  assert.deepEqual(ws.forgetAbsent({ a: { steam: on() }, b: {} }, ['a', 'c']), { a: { steam: on() } });
+});
+
+test('product ids cover every edition, and a package has none', () => {
+  assert.deepEqual(ws.productIds({ steam: { appid: 7 }, nintendo: { nsuid: 'n2', editions: ['n1', 'n2'] } }), ids(['7'], ['n2', 'n1']));
+  assert.deepEqual(ws.productIds({ steam: { package: true }, nintendo: null }), ids([], []));
+});
+
+test('Steam: lists the wishlist, and removes only what is on it', async () => {
+  const posted = [];
+  const fetchFn = async (url, opts) => {
+    if (url.startsWith('/dynamicstore')) return { ok: true, json: async () => ({ rgWishlist: [1, 2], rgOwnedApps: [5] }) };
+    posted.push([url, opts.method, opts.body.get('appid'), opts.body.get('sessionid')]);
+    return { ok: true, json: async () => ({ success: opts.body.get('appid') === '1' }) };
+  };
+  assert.deepEqual(await ws.listSteam({ fetchFn, signedIn: true }), { outcome: 'ok', ids: ['1', '2'], owned: ['5'] });
+  assert.deepEqual(await ws.listSteam({ fetchFn, signedIn: false }), { outcome: 'signin' });
+  const out = {};
+  const items = [['a', '1'], ['b', '2'], ['c', '3']].map(([slug, id]) => ({ slug, ids: [id] }));
+  await ws.removeSteam(items, { fetchFn, sessionId: 'test', signedIn: true, report: (s, o) => (out[s] = o), pause: 0 });
+  assert.deepEqual(out, { a: 'removed', b: 'failed', c: 'absent' });
+  assert.deepEqual(posted, [['/api/removefromwishlist', 'POST', '1', 'test'], ['/api/removefromwishlist', 'POST', '2', 'test']]);
+  await ws.removeSteam(items, { fetchFn: () => assert.fail('must not call Steam'), sessionId: 'x', signedIn: false, report: (s, o) => (out[s] = o) });
+  assert.equal(out.a, 'signin');
+});
+
+test('Nintendo: removes every listed edition, and nothing else', async () => {
+  const run = async (wished, itemIds, { remove, entries } = {}) => {
+    const deleted = [];
+    const page = nintendoPage(true, [], wished, entries && entries.map((nsuid_txt) => ({ nsuid_txt })));
+    page.nindo.na.wishlist.add = () => assert.fail('removing must never add');
+    page.nindo.na.wishlist.delete = async (_z, id) => (deleted.push(id), remove && remove(id));
+    const out = {};
+    await ws.removeNintendo([{ slug: 'g', ids: itemIds }], { page, report: (s, o) => (out[s] = o), pause: 0, retryMs: 0 });
+    return [out.g, deleted];
+  };
+  assert.deepEqual(await run(['n1', 'n2', 'other'], ['n1', 'n2', 'n3']), ['removed', ['n1', 'n2']]);
+  assert.deepEqual(await run(['other'], ['n1']), ['absent', []]);
+  assert.deepEqual(await run(new Error('token'), ['n1']), ['failed', []]);
+
+  // Deku Deals links to the base game, while the bundle is what was wishlisted.
+  const bundle = { entries: [['70070000000031', '70010000000011', '70050000000051']] };
+  assert.deepEqual(await run(['70070000000031'], ['70010000000011'], bundle), ['removed', ['70070000000031']]);
+  // The page of an upgrade pack must not take the game itself off the list.
+  assert.deepEqual(await run(['70070000000031'], ['70050000000051'], bundle), ['absent', []]);
+  const err = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual(await run(['n1'], ['n1'], { remove: () => { throw new Error('Promise Timed Out'); } }), ['failed', ['n1']]);
+  } finally {
+    console.error = err;
+  }
+});
+
+test('Nintendo: a game wishlisted as a bundle also counts under its other ids', async () => {
+  const [bundle, game, pack, other] = ['70070000000031', '70010000000011', '70050000000051', '70010000000077'];
+  const list = (wished, entries) => ws.listNintendo({ page: nintendoPage(true, [], wished, entries.map((nsuid_txt) => ({ nsuid_txt }))), retryMs: 0 });
+  const listed = await list([bundle], [[bundle, game, pack]]);
+  assert.deepEqual([listed.ids, listed.unread], [[bundle, game, pack], 0]);
+  // So it is neither called gone, nor added a second time.
+  assert.deepEqual(await goneOf([{ slug: 'g', record: { nintendo: on(), ids: ids([], [game]) } }], { lists: lists([], listed.ids) }), [[], []]);
+  const calls = [];
+  const out = {};
+  const page = nintendoPage(true, calls, [bundle], [{ nsuid_txt: [bundle, game] }]);
+  await ws.runNintendo([{ slug: 'g', nsuid: game, editions: [game] }], { page, report: (s, o) => (out[s] = o), pause: 0, retryMs: 0 });
+  assert.deepEqual([out.g, calls], ['already', []]);
+
+  // Only the upgrade pack is wanted, for instance because the game was bought.
+  assert.deepEqual((await list([pack], [[game, pack]])).ids, [pack]);
+  // An entry the site cannot describe is counted under its own id, and reported.
+  const gap = await list([game, other], [[game]]);
+  assert.deepEqual([gap.ids, gap.unread], [[game, other], 1]);
 });

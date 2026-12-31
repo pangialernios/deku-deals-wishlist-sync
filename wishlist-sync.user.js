@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Wishlist Sync: Deku Deals to Steam + Nintendo
 // @namespace    wishlist-sync.local
-// @version      1.2.3
-// @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo wishlists, and imports old Nintendo entries into Deku Deals. For Nintendo accounts in Belgium, France, Germany, the Netherlands, Spain and the UK. Only ever adds, never removes.
+// @version      1.3.0
+// @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo wishlists, and imports old Nintendo entries into Deku Deals. For Nintendo accounts in Belgium, France, Germany, the Netherlands, Spain and the UK. Games you bought or removed in a store can be taken off the other wishlists too, after you confirm.
 // @author       pangialernios
 // @license      MIT
 // @homepageURL  https://github.com/pangialernios/deku-deals-wishlist-sync
@@ -35,13 +35,19 @@
   const JOB_MAX_AGE_MS = 5 * 60 * 1000; // a store tab ignores jobs older than this
   const RECHECK_MISSING_MS = 14 * 24 * 60 * 60 * 1000; // look again for games that were not on a store
   const AUTO_INTERVAL_MS = 30 * 60 * 1000;
+  const JUST_COPIED_MS = 10 * 60 * 1000; // a store may not list a new game right away, so do not call it gone yet
+  const AUTO_CHECK_MS = 24 * 60 * 60 * 1000; // automatic sync looks for bought games this often when nothing is new
   // Deku Deals country code -> section of nintendo.com. Each one also needs a @match line above.
   const NINTENDO_SITES = { BE: 'fr-be', FR: 'fr-fr', DE: 'de-de', NL: 'nl-nl', ES: 'es-es', GB: 'en-gb', UK: 'en-gb' };
   const STORES = ['steam', 'nintendo'];
   const STORE_LABEL = { steam: 'Steam', nintendo: 'Nintendo' };
 
   // Outcomes that need no further work. 'missing' is handled separately, as it expires.
-  const SETTLED = new Set(['added', 'already', 'owned', 'package']);
+  const SETTLED = new Set(['added', 'already', 'owned', 'package', 'gone']);
+  // Outcomes that mean the game was on that store's wishlist, so its absence later says something.
+  const WISHLISTED = new Set(['added', 'already']);
+  // Outcomes of a removal that leave the game off that store's wishlist.
+  const OFF_LIST = new Set(['removed', 'absent']);
 
   const OUTCOME_TEXT = {
     added: '✓ added',
@@ -53,6 +59,9 @@
     failed: '✗ failed',
     waiting: '…',
     country: '– country not supported',
+    gone: '– no longer there',
+    removed: '✓ removed',
+    absent: '✓ not there',
   };
 
   // ---------------------------------------------------------------- pure logic
@@ -147,6 +156,84 @@
     });
   }
 
+  /** The stores whose wishlist held this game when we last looked. Its absence there now means bought or removed. */
+  function watchedStores(record, now, stores = STORES) {
+    return stores.filter((store) => {
+      const r = record && record[store];
+      return Boolean(r) && WISHLISTED.has(r.outcome) && now - r.at > JUST_COPIED_MS;
+    });
+  }
+
+  /** Every product id under which a store wishlist may hold the game, per store. */
+  function productIds({ steam, nintendo }) {
+    return {
+      steam: steam && steam.appid ? [String(steam.appid)] : [],
+      nintendo: nintendo ? [...new Set([nintendo.nsuid, ...nintendo.editions])] : [],
+    };
+  }
+
+  function mergeIds(a, b) {
+    return Object.fromEntries(STORES.map((s) => [s, [...new Set([...((a && a[s]) || []), ...((b && b[s]) || [])])]]));
+  }
+
+  const isListed = (ids, store, lists) => ((ids && ids[store]) || []).some((id) => lists[store].has(id));
+
+  /**
+   * Finds games that were on a store wishlist and no longer are. lists holds a Set of product ids per store,
+   * or null for a store that could not be read: nothing is concluded from that one.
+   * loadIds(slug) reads the current product ids from Deku Deals. It is only called when the remembered ids
+   * are not on the list, because a store can replace a product id. unsure holds the slugs that could not be
+   * settled either way.
+   */
+  async function findGone(games, { lists, now, loadIds, pause = 600, onProgress = () => {} }) {
+    const gone = [];
+    const unsure = new Set();
+    let count = 0;
+    for (const game of games) {
+      onProgress(++count);
+      const watched = watchedStores(game.record, now).filter((s) => lists[s]);
+      let ids = game.record && game.record.ids;
+      if (watched.every((s) => isListed(ids, s, lists))) continue;
+      try {
+        ids = mergeIds(ids, await loadIds(game.slug));
+      } catch (e) {
+        if (e.stop) throw e;
+        console.error('[wishlist-sync]', e); // one unreadable page proves nothing about the game
+        unsure.add(game.slug);
+        continue;
+      }
+      const from = watched.filter((s) => ids[s].length && !isListed(ids, s, lists));
+      if (from.length) gone.push({ ...game, ids, from });
+      else if (watched.some((s) => !ids[s].length)) unsure.add(game.slug);
+      await sleep(pause);
+    }
+    return { gone, unsure };
+  }
+
+  /** The other stores a gone game still has to leave. Without a readable list, go by what was recorded. */
+  function storesToLeave(game, lists, stores = STORES) {
+    return stores.filter((s) => {
+      if (game.from.includes(s) || !game.ids[s].length) return false;
+      if (lists[s]) return isListed(game.ids, s, lists);
+      return Boolean(game.record && game.record[s] && WISHLISTED.has(game.record[s].outcome));
+    });
+  }
+
+  /** Stores that lost most of their games at once. That looks more like another account than like shopping. */
+  function suspectStores(games, gone, now, stores = STORES) {
+    return stores.filter((s) => {
+      const lost = gone.filter((g) => g.from.includes(s)).length;
+      const watched = games.filter((g) => watchedStores(g.record, now, [s]).length).length;
+      return lost > 3 && lost > watched / 2;
+    });
+  }
+
+  /** Drops games that left Deku Deals, so that one you add again later counts as new. */
+  function forgetAbsent(history, slugs) {
+    const present = new Set(slugs);
+    return Object.fromEntries(Object.entries(history).filter(([slug]) => present.has(slug)));
+  }
+
   const cleanTitle = (t) => String(t || '').replace(/[™®©]/g, ' ').replace(/\s+/g, ' ').trim();
   const titleKey = (t) =>
     cleanTitle(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -215,29 +302,58 @@
 
   // ---------------------------------------------------------------- Steam tab
 
+  const steamUserData = async (fetchFn) => (await fetchFn('/dynamicstore/userdata/', { cache: 'no-store' })).json();
+
+  /** Steam answers with success: true once the wishlist really changed. */
+  async function postSteam(path, appid, { fetchFn, sessionId }) {
+    try {
+      const res = await fetchFn(path, { method: 'POST', body: new URLSearchParams({ sessionid: sessionId, appid: String(appid) }) });
+      return res.ok && (await res.json()).success === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** What is on the Steam wishlist now, and which apps are owned. */
+  async function listSteam({ fetchFn, signedIn }) {
+    if (!signedIn) return { outcome: 'signin' };
+    const data = await steamUserData(fetchFn);
+    if (!Array.isArray(data.rgWishlist)) return { outcome: 'failed' };
+    return { outcome: 'ok', ids: data.rgWishlist.map(String), owned: (data.rgOwnedApps || []).map(String) };
+  }
+
+  /** Takes each game off the wishlist. items: [{ slug, ids }]. */
+  async function removeSteam(items, { fetchFn, sessionId, signedIn, report, pause = 1200 }) {
+    const list = sessionId ? await listSteam({ fetchFn, signedIn }) : { outcome: 'signin' };
+    if (list.outcome !== 'ok') {
+      items.forEach((i) => report(i.slug, list.outcome));
+      return;
+    }
+    for (const item of items) {
+      const listed = item.ids.filter((id) => list.ids.includes(id));
+      let ok = true;
+      for (const id of listed) {
+        ok = (await postSteam('/api/removefromwishlist', id, { fetchFn, sessionId })) && ok;
+        await sleep(pause);
+      }
+      report(item.slug, !listed.length ? 'absent' : ok ? 'removed' : 'failed');
+    }
+  }
+
   /** Adds each app that is neither wishlisted nor owned. report(slug, outcome) after each. */
   async function runSteam(items, { fetchFn, sessionId, signedIn, report, pause = 1200 }) {
     if (!signedIn || !sessionId) {
       items.forEach((i) => report(i.slug, 'signin'));
       return;
     }
-    const data = await (await fetchFn('/dynamicstore/userdata/', { cache: 'no-store' })).json();
+    const data = await steamUserData(fetchFn);
     const wished = new Set(data.rgWishlist || []);
     const owned = new Set(data.rgOwnedApps || []);
     for (const item of items) {
       if (wished.has(item.appid)) report(item.slug, 'already');
       else if (owned.has(item.appid)) report(item.slug, 'owned');
       else {
-        let ok = false;
-        try {
-          const res = await fetchFn('/api/addtowishlist', {
-            method: 'POST',
-            body: new URLSearchParams({ sessionid: sessionId, appid: String(item.appid) }),
-          });
-          ok = res.ok && (await res.json()).success === true;
-        } catch {
-          ok = false;
-        }
+        const ok = await postSteam('/api/addtowishlist', item.appid, { fetchFn, sessionId });
         report(item.slug, ok ? 'added' : 'failed');
         await sleep(pause);
       }
@@ -257,25 +373,68 @@
   }
 
   /**
+   * What is on the Nintendo wishlist now, once the page is ready and signed in.
+   * The short list holds only the id that was wishlisted, e.g. that of a bundle, while Deku Deals may link to the
+   * base game. The full list has every id of an entry, so ids covers them all. wished is what a removal needs.
+   */
+  async function listNintendo({ page, readyMs = 20000, retryMs }) {
+    const getters = () => page.nindo && page.nindo.store && page.nindo.store.getters;
+    const wishlist = () => page.nindo && page.nindo.na && page.nindo.na.wishlist;
+    const loggedIn = await waitFor(() => wishlist() && getters() && getters().isUserLoggedIn, readyMs);
+    // Distinguish "page changed" from "not signed in", so the message is useful.
+    if (!loggedIn) return { outcome: wishlist() && getters() ? 'signin' : 'failed' };
+    const short = await loadNintendoWishlist(page, true, retryMs);
+    const full = short && (await loadNintendoWishlist(page, false, retryMs));
+    if (!full) return { outcome: 'failed' };
+
+    const listed = short.map(String);
+    const entries = full.map((entry) => {
+      const ids = [...(entry.nsuid_txt || [])].map(String);
+      const wished = ids.filter((id) => listed.includes(id));
+      // Wanting only an add-on, such as an upgrade pack, does not put the game itself on the wishlist.
+      return { ids: wished.every((id) => id.startsWith('7005')) ? wished : ids, wished };
+    });
+    const described = new Set(entries.flatMap((e) => e.wished));
+    const unread = listed.filter((id) => !described.has(id)); // still counted, but only under their own id
+    entries.push(...unread.map((id) => ({ ids: [id], wished: [id] })));
+    return { outcome: 'ok', ids: [...new Set(entries.flatMap((e) => e.ids))], entries, unread: unread.length };
+  }
+
+  /** Takes each game off the wishlist, in every edition that is on it. items: [{ slug, ids }]. */
+  async function removeNintendo(items, { page, report, pause = 1200, readyMs, retryMs }) {
+    const list = await listNintendo({ page, readyMs, retryMs });
+    if (list.outcome !== 'ok') {
+      items.forEach((i) => report(i.slug, list.outcome));
+      return;
+    }
+    for (const item of items) {
+      // By main id only: the entry of a game also names its add-ons, which can be wishlist items of their own.
+      const wished = list.entries.filter((e) => mainIds(e.ids).some((id) => item.ids.includes(id))).flatMap((e) => e.wished);
+      let outcome = wished.length ? 'removed' : 'absent';
+      for (const id of wished) {
+        try {
+          await page.nindo.na.wishlist.delete(0, id, 'wishlist');
+        } catch (e) {
+          console.error('[wishlist-sync]', e);
+          outcome = 'failed';
+        }
+        await sleep(pause);
+      }
+      report(item.slug, outcome);
+    }
+  }
+
+  /**
    * Uses the site's own add function. The visible wishlist button is a toggle that would
    * REMOVE a game that is already listed, so it is deliberately never clicked.
    */
-  async function runNintendo(items, { page, report, pause = 1200, readyMs = 20000, retryMs }) {
-    const getters = () => page.nindo && page.nindo.store && page.nindo.store.getters;
-    const canAdd = () => page.nindo && page.nindo.na && page.nindo.na.wishlist;
-    const loggedIn = await waitFor(() => canAdd() && getters() && getters().isUserLoggedIn, readyMs);
-    if (!loggedIn) {
-      // Distinguish "page changed" from "not signed in", so the message is useful.
-      const outcome = canAdd() && getters() ? 'signin' : 'failed';
-      items.forEach((i) => report(i.slug, outcome));
+  async function runNintendo(items, { page, report, pause = 1200, readyMs, retryMs }) {
+    const list = await listNintendo({ page, readyMs, retryMs });
+    if (list.outcome !== 'ok') {
+      items.forEach((i) => report(i.slug, list.outcome));
       return;
     }
-    const list = await loadNintendoWishlist(page, true, retryMs);
-    if (!list) {
-      items.forEach((i) => report(i.slug, 'failed'));
-      return;
-    }
-    const wished = new Set(list.map(String));
+    const wished = new Set(list.ids);
     for (const item of items) {
       if (item.editions.some((id) => wished.has(id))) {
         report(item.slug, 'already');
@@ -318,6 +477,7 @@
     module.exports = {
       parseSteamUrl, parseNintendoUrl, nintendoPage, pickTargets, hasNextPage, collectWishlist, storesToDo, searchNames, mainIds,
       findOnDeku, isFreshJob, runSteam, runNintendo, readNintendo,
+      productIds, watchedStores, findGone, storesToLeave, suspectStores, forgetAbsent, listSteam, listNintendo, removeSteam, removeNintendo,
     };
     return;
   }
@@ -329,8 +489,21 @@
     if (location.hash !== WORKER_HASH || !isFreshJob(job, Date.now())) return;
     GM_setValue(`job:${store}`, null); // claim it, so a reload cannot run it twice
 
-    if (job.kind === 'read') {
-      const result = await readNintendo({ page: unsafeWindow }).catch((e) => {
+    const cookie = store === 'steam' && /(?:^|; )sessionid=([^;]+)/.exec(document.cookie);
+    const steam = {
+      fetchFn: (url, opts) => fetch(url, { credentials: 'same-origin', ...opts }),
+      sessionId: cookie ? decodeURIComponent(cookie[1]) : null,
+      signedIn: Boolean(document.querySelector('#account_pulldown')),
+    };
+    const nintendo = { page: unsafeWindow };
+
+    const readers = {
+      steam: { ids: () => listSteam(steam) },
+      nintendo: { ids: () => listNintendo(nintendo), read: () => readNintendo(nintendo) },
+    };
+    const reader = readers[store][job.kind];
+    if (reader) {
+      const result = await reader().catch((e) => {
         console.error('[wishlist-sync]', e);
         return { outcome: 'failed' };
       });
@@ -346,17 +519,9 @@
     };
 
     try {
-      if (store === 'steam') {
-        const m = /(?:^|; )sessionid=([^;]+)/.exec(document.cookie);
-        await runSteam(job.items, {
-          fetchFn: (url, opts) => fetch(url, { credentials: 'same-origin', ...opts }),
-          sessionId: m && decodeURIComponent(m[1]),
-          signedIn: Boolean(document.querySelector('#account_pulldown')),
-          report,
-        });
-      } else {
-        await runNintendo(job.items, { page: unsafeWindow, report });
-      }
+      // Spelled out per kind, so that an unknown one can never end in adding or removing.
+      if (job.kind === 'add') await (store === 'steam' ? runSteam(job.items, { ...steam, report }) : runNintendo(job.items, { ...nintendo, report }));
+      if (job.kind === 'remove') await (store === 'steam' ? removeSteam(job.items, { ...steam, report }) : removeNintendo(job.items, { ...nintendo, report }));
     } catch (e) {
       console.error('[wishlist-sync]', e);
     }
@@ -403,10 +568,14 @@
     return { doc, links: [...doc.querySelectorAll('a[href^="https://"]')] };
   }
 
-  /** The Steam and Nintendo pages a game page links to. */
+  /** The Steam and Nintendo pages a game page links to. Their product ids are remembered for later checks. */
   async function readTargets(slug) {
     const { links } = await fetchItem(slug);
-    return pickTargets(links.map((a) => ({ href: a.href, row: ((a.closest('tr') || a).textContent || '').replace(/\s+/g, ' ') })));
+    const targets = pickTargets(links.map((a) => ({ href: a.href, row: ((a.closest('tr') || a).textContent || '').replace(/\s+/g, ' ') })));
+    const history = loadHistory();
+    history[slug] = { ...history[slug], ids: mergeIds(history[slug] && history[slug].ids, productIds(targets)) };
+    GM_setValue('history', history);
+    return targets;
   }
 
   async function searchDeku(name) {
@@ -415,7 +584,7 @@
     return readCards(doc).map(([slug, title]) => ({ slug, title }));
   }
 
-  /** The Nintendo product ids a game page links to, and where its "Add to wishlist" form posts. */
+  /** The Nintendo product ids a game page links to, and where its wishlist form posts (to=true adds, to=false removes). */
   async function loadDekuItem(slug) {
     const { doc, links } = await fetchItem(slug);
     const nsuids = links.map((a) => parseNintendoUrl(a.href)).filter(Boolean);
@@ -435,6 +604,12 @@
   function record(slug, title, store, outcome) {
     const history = loadHistory();
     history[slug] = { ...history[slug], title, [store]: { outcome, at: Date.now() } };
+    GM_setValue('history', history);
+  }
+
+  function forget(slug) {
+    const history = loadHistory();
+    delete history[slug];
     GM_setValue('history', history);
   }
 
@@ -469,10 +644,12 @@
     });
   }
 
-  /** Adds items in a store tab, calling onOutcome once for every item. */
-  async function runStore(store, url, items, onOutcome) {
+  const storeUrl = (store) => (store === 'steam' ? 'https://store.steampowered.com/about/' : nintendoPage(readCountry()));
+
+  /** Adds or removes items in a store tab (kind 'add' or 'remove'), calling onOutcome once for every item. */
+  async function runStore(kind, store, items, onOutcome) {
     const seen = new Set();
-    await openJob(store, url, { kind: 'add', items }, (result) => {
+    await openJob(store, storeUrl(store), { kind, items }, (result) => {
       for (const item of items) {
         const outcome = result.outcomes[item.slug];
         if (outcome && !seen.has(item.slug)) {
@@ -495,6 +672,8 @@
 
   const BUTTON =
     'background:#00a7d1;color:#fff;border:0;border-radius:6px;padding:9px 14px;font:600 14px system-ui;cursor:pointer';
+
+  const LINK_BUTTON = 'border:0;background:none;color:#0079a0;cursor:pointer;font:14px system-ui';
 
   const box = el('div', 'position:fixed;right:16px;bottom:16px;z-index:99999;font:14px system-ui;color:#222');
   const openButton = el('button', `${BUTTON};box-shadow:0 2px 8px #0005`, 'Sync wishlist');
@@ -539,12 +718,15 @@
     return { check, cells };
   }
 
+  const addHeading = (list, text) => list.append(el('div', 'padding:10px 0 6px;font-weight:600', text));
+  const addNote = (list, text) => list.append(el('div', 'padding:6px 0;color:#555;font-size:13px;border-top:1px solid #eee', text));
+
   function addSyncRow(list, game) {
     const notes = STORES.map((s) => {
       const prior = game.record && game.record[s];
       return game.todo.includes(s) ? STORE_LABEL[s] : OUTCOME_TEXT[prior ? prior.outcome : 'country'];
     });
-    const { check, cells } = addRow(list, game.title, notes, { widths: '150px 150px' });
+    const { check, cells } = addRow(list, game.title, notes, { widths: '150px 150px', ticked: game.safe });
     const set = (store, outcome) => (cells[STORES.indexOf(store)].textContent = `${STORE_LABEL[store]} ${OUTCOME_TEXT[outcome]}`);
     return { check, set };
   }
@@ -554,18 +736,142 @@
     return { check, set: (text) => (cells[0].textContent = text) };
   }
 
-  /** Shows the confirm button, and resolves once it is clicked. The panel can be closed meanwhile. */
-  async function waitForGo(ui, label, checks) {
+  /**
+   * Shows the confirm button, and resolves to true once it is clicked. The panel can be closed meanwhile.
+   * With skipLabel there is a second button, which resolves to false.
+   */
+  async function waitForGo(ui, label, checks, skipLabel) {
     const go = el('button', BUTTON, label);
-    const none = el('button', 'border:0;background:none;color:#0079a0;cursor:pointer;font:14px system-ui', 'Untick all');
+    const none = el('button', LINK_BUTTON, 'Untick all');
     none.addEventListener('click', () => checks.forEach((c) => (c.checked = false)));
     ui.foot.append(go, none);
+    const skip = el('button', LINK_BUTTON, skipLabel);
+    if (skipLabel) ui.foot.append(skip);
     busy = false;
-    await new Promise((resolve) => go.addEventListener('click', resolve, { once: true }));
+    const confirmed = await new Promise((resolve) => {
+      go.addEventListener('click', () => resolve(true), { once: true });
+      skip.addEventListener('click', () => resolve(false), { once: true });
+    });
     busy = true;
     ui.foot.replaceChildren();
     checks.forEach((c) => (c.disabled = true));
+    return confirmed;
   }
+
+  // ---------------------------------------------------------------- games bought or removed in a store
+
+  /** Reads the store wishlists, and finds the games that are no longer on them. */
+  async function checkStores(games, stores, now, ui) {
+    const lists = {};
+    const partial = []; // stores with entries whose other ids are unknown, so a game may only look gone
+    const owned = new Set();
+    const problems = [];
+    if (!games.some((g) => watchedStores(g.record, now, stores).length)) return { gone: [], unsure: new Set(), lists, partial, owned, problems };
+
+    if (ui) ui.status.textContent = 'Checking your store wishlists…';
+    await Promise.all(stores.map(async (store) => {
+      const result = await openJob(store, storeUrl(store), { kind: 'ids', items: [] });
+      const ok = Boolean(result) && result.outcome === 'ok';
+      lists[store] = ok ? new Set(result.ids) : null;
+      if (ok && result.unread) partial.push(store);
+      if (ok) (result.owned || []).forEach((id) => owned.add(id));
+      else problems.push(`${STORE_LABEL[store]} was not checked for bought games: ${result && result.outcome === 'signin' ? 'sign in first' : 'its wishlist could not be read'}.`);
+    }));
+    const { gone, unsure } = await findGone(games, {
+      lists,
+      now,
+      loadIds: async (slug) => productIds(await readTargets(slug)),
+      onProgress: (n) => ui && (ui.status.textContent = `Looking for games you bought… ${n} of ${games.length}`),
+    });
+    GM_setValue('lastCheck', now);
+    return { gone, unsure, lists, partial, owned, problems };
+  }
+
+  /** Lists the gone games, and after a click takes the ticked ones off the other store and Deku Deals. */
+  async function offerRemoval(gone, games, { lists, partial, owned }, stores, now, ui) {
+    const suspect = suspectStores(games, gone, now, stores);
+    addHeading(ui.list, 'Bought or removed in a store');
+    for (const game of gone) {
+      const bought = game.from.includes('steam') && game.ids.steam.some((id) => owned.has(id));
+      game.leave = storesToLeave(game, lists, stores);
+      game.ticked = !game.from.some((s) => suspect.includes(s) || partial.includes(s));
+      const reason = bought ? 'bought on Steam' : `gone from ${game.from.map((s) => STORE_LABEL[s]).join(' and ')}`;
+      const places = ['Deku Deals', ...game.leave.map((s) => STORE_LABEL[s])].join(' and ');
+      // The app behind a Steam package is unknown, so the script cannot take it off the wishlist.
+      const byHand = game.record.steam && game.record.steam.outcome === 'package' ? ' (Steam: by hand)' : '';
+      const { check, cells } = addRow(ui.list, game.title, [reason, `remove from ${places}${byHand}`], { widths: '130px 170px', ticked: game.ticked });
+      game.row = { check, set: (text) => (cells[1].textContent = text) };
+    }
+    addNote(ui.list, suspect.length
+      ? `Most games are gone from ${suspect.map((s) => STORE_LABEL[s]).join(' and ')}. Are you signed in to the right account? Tick only what should go.`
+      : partial.length
+        ? `Part of your ${partial.map((s) => STORE_LABEL[s]).join(' and ')} wishlist could not be read. Tick only what should go.`
+        : 'If you untick a game, it stays and you are not asked again.');
+    ui.status.textContent = `${gone.length} bought or removed in a store`;
+
+    if (!(await waitForGo(ui, 'Remove ticked games', gone.map((g) => g.row.check), 'Not now'))) {
+      gone.forEach((g) => g.row.set('kept for now'));
+      return;
+    }
+    for (const game of gone.filter((g) => g.ticked && !g.row.check.checked)) {
+      game.from.forEach((s) => record(game.slug, game.title, s, 'gone'));
+      game.row.set('kept');
+    }
+    const chosen = gone.filter((g) => g.row.check.checked);
+    if (chosen.length) await removeGames(chosen, ui);
+    else ui.status.textContent = 'Nothing removed';
+  }
+
+  /**
+   * The other store goes first and Deku Deals last. A game that could not leave the store stays on Deku Deals:
+   * its Steam link would bring the game back anyway, and this way the next sync tries again.
+   */
+  async function removeGames(games, ui) {
+    const stuck = new Set();
+    games.forEach((g) => g.row.set('…'));
+    for (const store of STORES) {
+      const items = games.filter((g) => g.leave.includes(store)).map((g) => ({ slug: g.slug, title: g.title, ids: g.ids[store] }));
+      if (!items.length) continue;
+      ui.status.textContent = `Removing from ${STORE_LABEL[store]}…`;
+      await runStore('remove', store, items, (item, outcome) => {
+        if (OFF_LIST.has(outcome)) return;
+        stuck.add(item.slug);
+        games.find((g) => g.slug === item.slug).row.set(`${STORE_LABEL[store]} ${OUTCOME_TEXT[outcome]}`);
+      });
+    }
+
+    const ready = games.filter((g) => !stuck.has(g.slug));
+    let count = 0;
+    for (const game of ready) {
+      ui.status.textContent = `Removing from Deku Deals… ${++count} of ${ready.length}`;
+      try {
+        const { action } = await loadDekuItem(game.slug);
+        if (!action) throw new Error(`No wishlist form for ${game.slug}`);
+        await fetch(action, { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ to: 'false' }) });
+      } catch (e) {
+        if (e.stop) throw e;
+        console.error('[wishlist-sync]', e);
+      }
+      await sleep(800);
+    }
+
+    // Trust the wishlist itself, not the replies, for what is really gone.
+    let removed = 0;
+    if (ready.length) {
+      ui.status.textContent = 'Checking your Deku Deals wishlist…';
+      const left = new Set((await collectWishlist(loadWishlistPage)).map((g) => g.slug));
+      for (const game of ready) {
+        const ok = !left.has(game.slug);
+        game.row.set(ok ? '✓ removed' : '✗ still on Deku Deals');
+        if (!ok) continue;
+        removed++;
+        forget(game.slug); // added again later, it counts as a new game
+      }
+    }
+    ui.status.textContent = removed === games.length ? `Removed ${removed}` : `Removed ${removed} of ${games.length}. Sync again to retry.`;
+  }
+
+  // ---------------------------------------------------------------- copy to the stores
 
   async function copyGames(games, ui) {
     const queue = { steam: [], nintendo: [] };
@@ -599,11 +905,10 @@
     }
 
     const bySlug = new Map(games.map((g) => [g.slug, g]));
-    const urls = { steam: 'https://store.steampowered.com/about/', nintendo: nintendoPage(readCountry()) };
     for (const store of STORES) {
       if (!queue[store].length) continue;
       ui.status.textContent = `Adding to ${STORE_LABEL[store]}…`;
-      await runStore(store, urls[store], queue[store], (item, outcome) => {
+      await runStore('add', store, queue[store], (item, outcome) => {
         record(item.slug, item.title, store, outcome);
         bySlug.get(item.slug).row.set(store, outcome);
         tally[outcome] = (tally[outcome] || 0) + 1;
@@ -624,29 +929,48 @@
     busy = true;
     let ui = auto ? null : showPanel();
     try {
-      const games = await collectWishlist(loadWishlistPage);
+      const onDeku = await collectWishlist(loadWishlistPage);
+      // An empty page can also mean "signed out", so that never clears the memory.
+      if (onDeku.length) GM_setValue('history', forgetAbsent(loadHistory(), onDeku.map((g) => g.slug)));
       const history = loadHistory();
       const now = Date.now();
       const stores = nintendoPage(readCountry()) ? STORES : ['steam'];
-      const pending = games
-        .map((g) => ({ ...g, record: history[g.slug], todo: storesToDo(history[g.slug], now, stores) }))
-        .filter((g) => g.todo.length);
-      if (auto && !pending.length) return;
+      const games = onDeku.map((g) => ({ ...g, record: history[g.slug], todo: storesToDo(history[g.slug], now, stores) }));
+      const checkDue = now - GM_getValue('lastCheck', 0) > AUTO_CHECK_MS;
+      if (auto && !checkDue && !games.some((g) => g.todo.length)) return;
+
+      const check = await checkStores(games, stores, now, ui);
+      const { gone, unsure, lists, problems } = check;
+      const goneSlugs = new Set(gone.map((g) => g.slug));
+      const pending = games.filter((g) => g.todo.length && !goneSlugs.has(g.slug));
+      // A game that could not be checked may have been bought, so that one is only copied if you tick it.
+      pending.forEach((g) => (g.safe = !unsure.has(g.slug) && watchedStores(g.record, now, stores).every((s) => lists[s])));
+      if (auto && !gone.length && !pending.some((g) => g.safe)) return;
       ui = ui || showPanel();
+      problems.forEach((text) => addNote(ui.list, text));
 
-      if (!pending.length) {
-        ui.status.textContent = games.length
-          ? 'Everything is already synced'
-          : 'No games found. Are you signed in to Deku Deals?';
-        return;
+      const copy = async () => {
+        if (!pending.length) return;
+        ui.status.textContent = `${pending.length} to copy`;
+        addHeading(ui.list, 'Copy to your store wishlists');
+        pending.forEach((g) => (g.row = addSyncRow(ui.list, g)));
+        if (!auto) await waitForGo(ui, 'Copy ticked games', pending.map((g) => g.row.check));
+        const chosen = pending.filter((g) => g.row.check.checked);
+        if (chosen.length) await copyGames(chosen, ui);
+        else ui.status.textContent = 'Nothing ticked';
+      };
+
+      if (auto) await copy(); // removing always waits for a click, so do not let it hold up the copying
+      if (gone.length) await offerRemoval(gone, games, check, stores, now, ui);
+      if (!auto) await copy();
+
+      if (!gone.length && !pending.length) {
+        ui.status.textContent = !games.length
+          ? 'No games found. Are you signed in to Deku Deals?'
+          : problems.length
+            ? 'Nothing to copy'
+            : 'Everything is already synced';
       }
-      ui.status.textContent = `${pending.length} to copy`;
-      pending.forEach((g) => (g.row = addSyncRow(ui.list, g)));
-
-      if (!auto) await waitForGo(ui, 'Copy ticked games', pending.map((g) => g.row.check));
-      const chosen = pending.filter((g) => g.row.check.checked);
-      if (chosen.length) await copyGames(chosen, ui);
-      else ui.status.textContent = 'Nothing ticked';
     } catch (e) {
       console.error('[wishlist-sync]', e);
       if (ui) ui.status.textContent = e.message || 'Something went wrong';
