@@ -110,7 +110,7 @@ const nintendoPage = (loggedIn, calls, wished = [], entries) => ({
   nindo: {
     store: { getters: { isUserLoggedIn: loggedIn } },
     na: {
-      User: { prototype: { getUserWishlist: async (idsOnly) => (idsOnly ? wished : entries || wished.map((id) => ({ nsuid_txt: [id] }))) } },
+      User: { prototype: { getUserWishlist: async (idsOnly) => (idsOnly || !Array.isArray(wished) ? wished : entries || wished.map((id) => ({ nsuid_txt: [id] }))) } },
       wishlist: {
         add: async (_z, nsuid) => {
           calls.push(nsuid);
@@ -406,4 +406,69 @@ test('Nintendo: a game wishlisted as a bundle also counts under its other ids', 
   // An entry the site cannot describe is counted under its own id, and reported.
   const gap = await list([game, other], [[game]]);
   assert.deepEqual([gap.ids, gap.unread], [[game, other], 1]);
+});
+
+test('lanes: a few at a time, every item once, and an error stops the rest', async () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+  const items = Array.from({ length: 20 }, (_, i) => i);
+  const done = [];
+  let active = 0;
+  let most = 0;
+  await ws.inLanes(items, async (i) => {
+    most = Math.max(most, ++active);
+    await tick();
+    active--;
+    done.push(i);
+  }, { pause: 0 });
+  assert.deepEqual([most, done.sort((a, b) => a - b)], [4, items]);
+
+  const started = [];
+  await assert.rejects(ws.inLanes(items, async (i) => {
+    started.push(i);
+    await tick();
+    if (i === 1) throw new Error('slow down');
+  }, { pause: 0 }), /slow down/);
+  await tick();
+  assert.ok(started.length <= 8, `${started.length} started`);
+  await ws.inLanes([], () => assert.fail('nothing to do'));
+});
+
+test('gone: looks up only what is missing, and keeps the order of the wishlist', async () => {
+  const games = ['a', 'b', 'c', 'd'].map((slug) => ({ slug, record: { nintendo: on(), ids: ids([], [slug]) } }));
+  const seen = [];
+  const slow = { a: 9, c: 3, d: 0 };
+  const loadIds = async (slug) => (await new Promise((resolve) => setTimeout(resolve, slow[slug])), ids([], [slug]));
+  const [gone] = await goneOf(games, { lists: lists([], ['b']), loadIds, onProgress: (n, total) => seen.push([n, total]) });
+  assert.deepEqual(gone.map(([slug]) => slug), ['a', 'c', 'd']);
+  assert.deepEqual(seen, [[1, 3], [2, 3], [3, 3]]);
+});
+
+test('pace: a burst goes through at once, the rest one per interval', async () => {
+  const pace = ws.createPacer({ burst: 5, everyMs: 40 });
+  const start = Date.now();
+  const at = await Promise.all(Array.from({ length: 8 }, async () => (await pace(), Date.now() - start)));
+  assert.ok(Math.max(...at.slice(0, 5)) < 35, `burst took ${at}`);
+  [40, 80, 120].forEach((ms, i) => assert.ok(at[5 + i] >= ms - 5, `request ${6 + i} at ${at[5 + i]}`));
+});
+
+test('pace: "too many requests" is retried a few times, other answers are not', async () => {
+  const run = async (statuses) => {
+    let asked = 0;
+    const ask = async () => ({ status: statuses[asked++], headers: new Map() });
+    const res = await ws.askPolitely(ask, { pace: async () => {}, waits: [1, 1] });
+    return [res.status, asked];
+  };
+  assert.deepEqual(await run([200]), [200, 1]);
+  assert.deepEqual(await run([429, 429, 200]), [200, 3]);
+  assert.deepEqual(await run([429, 429, 429, 200]), [429, 3]);
+  assert.deepEqual(await run([403, 200]), [403, 1]);
+});
+
+test('gone: a game from an earlier import needs no page while Nintendo still lists it', async () => {
+  const links = { '70010000000011': 'g', '70070000000031': 'g', '70010000000099': 'other' };
+  const record = ws.addImportedIds({ nintendo: on() }, 'g', links);
+  assert.deepEqual(record.ids, ids([], ['70010000000011', '70070000000031']));
+  assert.deepEqual(await goneOf([{ slug: 'g', record }], { lists: lists([], ['70010000000011']) }), [[], []]);
+  assert.equal(ws.addImportedIds(undefined, 'g', links), undefined);
+  assert.deepEqual(ws.addImportedIds({ ids: ids([], ['x']) }, 'g', links).ids.nintendo, ['x']);
 });

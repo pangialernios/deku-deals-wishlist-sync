@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wishlist Sync: Deku Deals to Steam + Nintendo
 // @namespace    wishlist-sync.local
-// @version      1.3.0
+// @version      1.3.1
 // @description  Copies games from your Deku Deals wishlist to your Steam and Nintendo wishlists, and imports old Nintendo entries into Deku Deals. For Nintendo accounts in Belgium, France, Germany, the Netherlands, Spain and the UK. Games you bought or removed in a store can be taken off the other wishlists too, after you confirm.
 // @author       pangialernios
 // @license      MIT
@@ -185,29 +185,26 @@
    * are not on the list, because a store can replace a product id. unsure holds the slugs that could not be
    * settled either way.
    */
-  async function findGone(games, { lists, now, loadIds, pause = 600, onProgress = () => {} }) {
-    const gone = [];
+  async function findGone(games, { lists, now, loadIds, pause, onProgress = () => {} }) {
+    const watchedNow = (game) => watchedStores(game.record, now).filter((s) => lists[s]);
+    const missing = games.filter((g) => !watchedNow(g).every((s) => isListed(g.record.ids, s, lists)));
+    const found = new Map();
     const unsure = new Set();
     let count = 0;
-    for (const game of games) {
-      onProgress(++count);
-      const watched = watchedStores(game.record, now).filter((s) => lists[s]);
-      let ids = game.record && game.record.ids;
-      if (watched.every((s) => isListed(ids, s, lists))) continue;
+    await inLanes(missing, async (game) => {
+      onProgress(++count, missing.length);
       try {
-        ids = mergeIds(ids, await loadIds(game.slug));
+        const ids = mergeIds(game.record.ids, await loadIds(game.slug));
+        const from = watchedNow(game).filter((s) => ids[s].length && !isListed(ids, s, lists));
+        if (from.length) found.set(game.slug, { ...game, ids, from });
+        else if (watchedNow(game).some((s) => !ids[s].length)) unsure.add(game.slug);
       } catch (e) {
         if (e.stop) throw e;
         console.error('[wishlist-sync]', e); // one unreadable page proves nothing about the game
         unsure.add(game.slug);
-        continue;
       }
-      const from = watched.filter((s) => ids[s].length && !isListed(ids, s, lists));
-      if (from.length) gone.push({ ...game, ids, from });
-      else if (watched.some((s) => !ids[s].length)) unsure.add(game.slug);
-      await sleep(pause);
-    }
-    return { gone, unsure };
+    }, { pause });
+    return { gone: missing.map((g) => found.get(g.slug)).filter(Boolean), unsure };
   }
 
   /** The other stores a gone game still has to leave. Without a readable list, go by what was recorded. */
@@ -226,6 +223,13 @@
       const watched = games.filter((g) => watchedStores(g.record, now, [s]).length).length;
       return lost > 3 && lost > watched / 2;
     });
+  }
+
+  /** Fills in the Nintendo ids that an earlier import matched. links: { nintendo product id: slug }. */
+  function addImportedIds(record, slug, links) {
+    if (!record || record.ids) return record;
+    const nintendo = Object.keys(links).filter((id) => links[id] === slug);
+    return nintendo.length ? { ...record, ids: mergeIds(null, { nintendo }) } : record;
   }
 
   /** Drops games that left Deku Deals, so that one you add again later counts as new. */
@@ -286,6 +290,46 @@
 
   function isFreshJob(job, now) {
     return Boolean(job && Array.isArray(job.items) && now - job.at < JOB_MAX_AGE_MS && now >= job.at);
+  }
+
+  /**
+   * Lets the first requests through at once, and then one per interval. Unused time builds up a new burst.
+   * Measured on Deku Deals: about 30 quick requests can already be refused, while 15 and then one per second is fine.
+   */
+  function createPacer({ burst = 15, everyMs = 1000 } = {}) {
+    let next = 0;
+    return async () => {
+      const now = Date.now();
+      next = Math.max(next, now - burst * everyMs) + everyMs;
+      if (next > now) await sleep(next - now);
+    };
+  }
+
+  /** Sends a request at the given pace. If the site answers "too many requests", waits and tries again. */
+  async function askPolitely(ask, { pace, waits = [10000, 30000] }) {
+    for (const wait of [...waits, 0]) {
+      await pace();
+      const res = await ask();
+      if (res.status !== 429 || !wait) return res;
+      const wanted = Number(res.headers.get('retry-after')) * 1000 || 0;
+      await sleep(Math.max(wait, Math.min(wanted, 60000)));
+    }
+  }
+
+  /** Runs work(item) for every item, a few at a time. The first error stops the rest. */
+  async function inLanes(items, work, { lanes = 4, pause = 300 } = {}) {
+    const queue = [...items];
+    await Promise.all(Array.from({ length: lanes }, async () => {
+      while (queue.length) {
+        try {
+          await work(queue.shift());
+        } catch (e) {
+          queue.length = 0;
+          throw e;
+        }
+        if (queue.length) await sleep(pause);
+      }
+    }));
   }
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -363,8 +407,8 @@
   // ---------------------------------------------------------------- Nintendo tab
 
   /** The site's own wishlist reader. On failure it gives back an Error rather than throwing, so try a few times. */
-  async function loadNintendoWishlist(page, idsOnly, retryMs = 2000) {
-    for (let attempt = 0; attempt < 3; attempt++) {
+  async function loadNintendoWishlist(page, idsOnly, retryMs = 500) {
+    for (let attempt = 0; attempt < 12; attempt++) {
       const list = await page.nindo.na.User.prototype.getUserWishlist(idsOnly);
       if (Array.isArray(list)) return list;
       await sleep(retryMs);
@@ -383,9 +427,8 @@
     const loggedIn = await waitFor(() => wishlist() && getters() && getters().isUserLoggedIn, readyMs);
     // Distinguish "page changed" from "not signed in", so the message is useful.
     if (!loggedIn) return { outcome: wishlist() && getters() ? 'signin' : 'failed' };
-    const short = await loadNintendoWishlist(page, true, retryMs);
-    const full = short && (await loadNintendoWishlist(page, false, retryMs));
-    if (!full) return { outcome: 'failed' };
+    const [short, full] = await Promise.all([true, false].map((idsOnly) => loadNintendoWishlist(page, idsOnly, retryMs)));
+    if (!short || !full) return { outcome: 'failed' };
 
     const listed = short.map(String);
     const entries = full.map((entry) => {
@@ -476,8 +519,8 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       parseSteamUrl, parseNintendoUrl, nintendoPage, pickTargets, hasNextPage, collectWishlist, storesToDo, searchNames, mainIds,
-      findOnDeku, isFreshJob, runSteam, runNintendo, readNintendo,
-      productIds, watchedStores, findGone, storesToLeave, suspectStores, forgetAbsent, listSteam, listNintendo, removeSteam, removeNintendo,
+      findOnDeku, isFreshJob, createPacer, askPolitely, inLanes, runSteam, runNintendo, readNintendo,
+      productIds, watchedStores, findGone, storesToLeave, suspectStores, addImportedIds, forgetAbsent, listSteam, listNintendo, removeSteam, removeNintendo,
     };
     return;
   }
@@ -536,8 +579,10 @@
 
   // ---------------------------------------------------------------- Deku Deals
 
+  const pace = createPacer();
+
   async function fetchDoc(path) {
-    const res = await fetch(path, { credentials: 'same-origin' });
+    const res = await askPolitely(() => fetch(path, { credentials: 'same-origin' }), { pace });
     if (res.status === 403 || res.status === 429) {
       const e = new Error('Deku Deals asked us to slow down. Wait a few minutes, reload and try again.');
       e.stop = true;
@@ -568,10 +613,14 @@
     return { doc, links: [...doc.querySelectorAll('a[href^="https://"]')] };
   }
 
+  const targetsRead = new Map(); // so that copying does not load the pages again that the check just read
+
   /** The Steam and Nintendo pages a game page links to. Their product ids are remembered for later checks. */
   async function readTargets(slug) {
+    if (targetsRead.has(slug)) return targetsRead.get(slug);
     const { links } = await fetchItem(slug);
     const targets = pickTargets(links.map((a) => ({ href: a.href, row: ((a.closest('tr') || a).textContent || '').replace(/\s+/g, ' ') })));
+    targetsRead.set(slug, targets);
     const history = loadHistory();
     history[slug] = { ...history[slug], ids: mergeIds(history[slug] && history[slug].ids, productIds(targets)) };
     GM_setValue('history', history);
@@ -760,15 +809,12 @@
 
   // ---------------------------------------------------------------- games bought or removed in a store
 
-  /** Reads the store wishlists, and finds the games that are no longer on them. */
-  async function checkStores(games, stores, now, ui) {
+  /** Reads the wishlist of every store at the same time. */
+  async function readStores(stores) {
     const lists = {};
     const partial = []; // stores with entries whose other ids are unknown, so a game may only look gone
     const owned = new Set();
     const problems = [];
-    if (!games.some((g) => watchedStores(g.record, now, stores).length)) return { gone: [], unsure: new Set(), lists, partial, owned, problems };
-
-    if (ui) ui.status.textContent = 'Checking your store wishlists…';
     await Promise.all(stores.map(async (store) => {
       const result = await openJob(store, storeUrl(store), { kind: 'ids', items: [] });
       const ok = Boolean(result) && result.outcome === 'ok';
@@ -777,14 +823,24 @@
       if (ok) (result.owned || []).forEach((id) => owned.add(id));
       else problems.push(`${STORE_LABEL[store]} was not checked for bought games: ${result && result.outcome === 'signin' ? 'sign in first' : 'its wishlist could not be read'}.`);
     }));
+    return { lists, partial, owned, problems };
+  }
+
+  /** Finds the games that are no longer on a store wishlist. reading is a readStores() that already started, if any. */
+  async function checkStores(games, stores, now, ui, reading) {
+    if (!games.some((g) => watchedStores(g.record, now, stores).length)) {
+      return { gone: [], unsure: new Set(), lists: {}, partial: [], owned: new Set(), problems: [] };
+    }
+    if (ui) ui.status.textContent = 'Checking your store wishlists…';
+    const read = await (reading || readStores(stores));
     const { gone, unsure } = await findGone(games, {
-      lists,
+      lists: read.lists,
       now,
       loadIds: async (slug) => productIds(await readTargets(slug)),
-      onProgress: (n) => ui && (ui.status.textContent = `Looking for games you bought… ${n} of ${games.length}`),
+      onProgress: (n, total) => ui && (ui.status.textContent = `Looking for games you bought… ${n} of ${total}`),
     });
     GM_setValue('lastCheck', now);
-    return { gone, unsure, lists, partial, owned, problems };
+    return { gone, unsure, ...read };
   }
 
   /** Lists the gone games, and after a click takes the ticked ones off the other store and Deku Deals. */
@@ -877,15 +933,20 @@
     const queue = { steam: [], nintendo: [] };
     const tally = {};
     let count = 0;
-    for (const game of games) {
+    const found = new Map();
+    await inLanes(games, async (game) => {
       ui.status.textContent = `Finding store pages… ${++count} of ${games.length}`;
-      let targets;
       try {
-        targets = await readTargets(game.slug);
+        found.set(game.slug, await readTargets(game.slug));
       } catch (e) {
         if (e.stop) throw e;
-        // One bad page should not stop the others. Nothing is recorded, so the next sync retries it.
         console.error('[wishlist-sync]', e);
+      }
+    });
+    for (const game of games) {
+      const targets = found.get(game.slug);
+      if (!targets) {
+        // One bad page should not stop the others. Nothing is recorded, so the next sync retries it.
         game.todo.forEach((store) => game.row.set(store, 'failed'));
         tally.failed = (tally.failed || 0) + 1;
         continue;
@@ -901,7 +962,6 @@
         game.row.set(store, 'waiting');
         queue[store].push({ slug: game.slug, title: game.title, appid: target.appid, nsuid: target.nsuid, editions: target.editions });
       }
-      await sleep(600);
     }
 
     const bySlug = new Map(games.map((g) => [g.slug, g]));
@@ -929,17 +989,21 @@
     busy = true;
     let ui = auto ? null : showPanel();
     try {
+      const now = Date.now();
+      const stores = nintendoPage(readCountry()) ? STORES : ['steam'];
+      // Store tabs take a few seconds, so start them right away. Automatic sync first sees if it needs them at all.
+      const early = !auto && Object.values(loadHistory()).some((r) => watchedStores(r, now, stores).length);
+      const reading = early ? readStores(stores) : null;
       const onDeku = await collectWishlist(loadWishlistPage);
       // An empty page can also mean "signed out", so that never clears the memory.
       if (onDeku.length) GM_setValue('history', forgetAbsent(loadHistory(), onDeku.map((g) => g.slug)));
       const history = loadHistory();
-      const now = Date.now();
-      const stores = nintendoPage(readCountry()) ? STORES : ['steam'];
-      const games = onDeku.map((g) => ({ ...g, record: history[g.slug], todo: storesToDo(history[g.slug], now, stores) }));
+      const links = GM_getValue('links', {});
+      const games = onDeku.map((g) => ({ ...g, record: addImportedIds(history[g.slug], g.slug, links), todo: storesToDo(history[g.slug], now, stores) }));
       const checkDue = now - GM_getValue('lastCheck', 0) > AUTO_CHECK_MS;
       if (auto && !checkDue && !games.some((g) => g.todo.length)) return;
 
-      const check = await checkStores(games, stores, now, ui);
+      const check = await checkStores(games, stores, now, ui, reading);
       const { gone, unsure, lists, problems } = check;
       const goneSlugs = new Set(gone.map((g) => g.slug));
       const pending = games.filter((g) => g.todo.length && !goneSlugs.has(g.slug));

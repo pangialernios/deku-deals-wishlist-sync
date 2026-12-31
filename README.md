@@ -61,7 +61,7 @@ When you press **Sync wishlist**, the script first looks at your Steam and Ninte
 A few things to know:
 
 - This works for games that this browser has already synced or imported. It can't tell that a game is gone if it never saw it there.
-- The first sync after installing version 1.3 takes a minute or two longer, because it looks up every game once.
+- The first sync after installing version 1.3 can take about a minute longer, because it looks up every game once.
 - Removing a game on Deku Deals does not remove it from the stores.
 - A game that Steam sells as a package has to be removed from Steam by hand. If you linked Steam on Deku Deals, it can come back otherwise.
 - If you add a bought game to Deku Deals again later, it counts as a new game.
