@@ -27,8 +27,8 @@ It also works backwards: games you wishlisted on the eShop years ago can be impo
 
 ![Three situations. You find a new game: add it on Deku Deals and press Sync wishlist to copy it to Steam and Nintendo. You have an eShop wishlist: press Import from Nintendo to bring those games to Deku Deals. You have a Steam wishlist: link Steam on your Deku Deals account page, no script needed.](docs/how-it-works.png)
 
-- **It only adds.** Nothing is ever removed from any wishlist.
-- **It asks first.** You see the full list and choose what gets copied.
+- **It clears out what you bought.** Buy a game in one store, and Sync offers to take it off the other wishlists too. See [below](#what-happens-when-i-buy-or-remove-a-game).
+- **It asks first.** You see the full list and choose what gets copied. Nothing is ever removed without a click.
 - **It skips what you have.** Games you already wishlisted in any edition, or own on Steam, are left alone.
 - **It prefers the right edition.** Switch 2 comes before Switch, and the base game before a bundle.
 - **It stays in your browser.** There is no server and no tracking. The script uses the sites you are already signed in to and never sees your passwords.
@@ -50,9 +50,25 @@ Your phone needs nothing installed. Add games on Deku Deals there, and sync when
 
 Yes, and you don't need this script for it. Deku Deals has **Steam account linking** on its [account page](https://www.dekudeals.com/account).
 
+### What happens when I buy or remove a game?
+
+When you press **Sync wishlist**, the script first looks at your Steam and Nintendo wishlists. If a game used to be on one of them and no longer is, you bought it or removed it there. It is then not copied any further, and Sync offers to remove it from Deku Deals and the other store.
+
+- **Remove ticked games** takes them off everywhere.
+- **Untick a game** to keep it where it still is. You won't be asked about it again.
+- **Not now** leaves everything as it is and asks again next time.
+
+A few things to know:
+
+- This works for games that this browser has already synced or imported. It can't tell that a game is gone if it never saw it there.
+- The first sync after installing version 1.3 can take about a minute longer, because it looks up every game once.
+- Removing a game on Deku Deals does not remove it from the stores.
+- A game that Steam sells as a package has to be removed from Steam by hand. If you linked Steam on Deku Deals, it can come back otherwise.
+- If you add a bought game to Deku Deals again later, it counts as a new game.
+
 ### Can it sync by itself?
 
-Yes. Click the Tampermonkey icon on a Deku Deals page and switch on **Automatic sync**. New games are then copied when you visit Deku Deals, at most every 30 minutes and without asking. It is off by default.
+Yes. Click the Tampermonkey icon on a Deku Deals page and switch on **Automatic sync**. New games are then copied when you visit Deku Deals, at most every 30 minutes and without asking. Removing games you bought still waits for your click. It is off by default.
 
 ### What do the results mean?
 
@@ -61,6 +77,8 @@ Yes. Click the Tampermonkey icon on a Deku Deals page and switch on **Automatic 
 | ✓ added | Now on that store's wishlist |
 | ✓ already there | It was on the wishlist before, in this or another edition |
 | ✓ you own it | Already in your Steam library |
+| ✓ removed | No longer on any of the wishlists |
+| – no longer there | You bought or removed it in that store, and chose to keep it elsewhere |
 | – not on this store | Deku Deals has no link to that store. Checked again after two weeks |
 | ! package, add by hand | Steam sells it as a package, which can't be wishlisted |
 | – country not supported | Nintendo sync doesn't cover your Deku Deals country yet |
@@ -79,7 +97,7 @@ It has been used in Chrome on Windows. Other browsers with Tampermonkey may work
 
 ## Under the hood
 
-To add games, the script opens a background tab on each store and uses the same functions the site's own buttons use. On Steam that includes the session ID from the page's cookie, which is only sent back to Steam. Results are kept in Tampermonkey's storage on your PC. Requests are spaced out to go easy on the sites.
+To read, add or remove games, the script opens a background tab on each store and uses the same functions the site's own buttons use. On Steam that includes the session ID from the page's cookie, which is only sent back to Steam. Results are kept in Tampermonkey's storage on your PC. Requests are spaced out to go easy on the sites.
 
 Everything is in one file, [`wishlist-sync.user.js`](wishlist-sync.user.js), with no dependencies. Run the tests with Node:
 
